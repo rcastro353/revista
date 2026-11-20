@@ -254,6 +254,10 @@
       categoria = real || base.categorias[0] || PROMOCIONES;
       filtrados = base.productos.filter(p => p.claves.includes(normalizar(categoria)));
     }
+
+    
+    filtrados.reverse();
+
     const paginas = Math.max(1, Math.ceil(filtrados.length / POR_PAGINA));
     const pagina = Math.min(paginas, Math.max(1, Number.parseInt(paginaSolicitada, 10) || 1));
     const productos = filtrados.slice((pagina - 1) * POR_PAGINA, pagina * POR_PAGINA)
