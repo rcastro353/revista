@@ -953,3 +953,14 @@ button { cursor: pointer; }
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
+
+.estado-fila { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.btn-reparar {
+  border: 1px solid #fecdd3;
+  background: #fff;
+  color: var(--peligro);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}

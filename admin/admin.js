@@ -233,23 +233,41 @@
   }
 
   // --- Verificación real + Almacenamiento lazy (2 GB por tienda, sin tecnicismos) ---
-  async function verificarCatalogoOnline() {
+  async function verificarCatalogoOnline(forzarRecarga = false) {
     const pill = $('drawerEstadoOnline');
+    const btnRep = $('btnRepararCatalogo');
     pill.className = 'estado-pill cargando';
-    pill.textContent = '● Verificando…';
+    pill.textContent = forzarRecarga ? '● Reparando…' : '● Verificando…';
+    btnRep.classList.add('oculto');
+
+    if (navigator.onLine === false) {
+      pill.className = 'estado-pill offline';
+      pill.textContent = '● Sin internet';
+      btnRep.classList.remove('oculto');
+      if (forzarRecarga) toast('Tu teléfono no tiene internet');
+      return;
+    }
+
     try {
-      const resp = await fetch(`${API_BASE}/api/catalog?cliente=${encodeURIComponent(state.cliente.slug)}&ping=1`);
+      const extra = forzarRecarga ? '&nocache=1' : '';
+      const resp = await fetch(`${API_BASE}/api/catalog?cliente=${encodeURIComponent(state.cliente.slug)}&ping=1${extra}`);
       if (!resp.ok) throw new Error();
       const d = await resp.json();
       if (d?.cliente?.slug) {
         pill.className = 'estado-pill online';
         pill.textContent = '● Todo funciona bien';
+        btnRep.classList.add('oculto');
+        if (forzarRecarga) toast('Catálogo regenerado para todos los visitantes');
       } else throw new Error();
     } catch {
       pill.className = 'estado-pill offline';
       pill.textContent = '● Revisar conexión';
+      btnRep.classList.remove('oculto');
+      if (forzarRecarga) toast('No se pudo reconectar todavía');
     }
   }
+
+  $('btnRepararCatalogo').addEventListener('click', () => verificarCatalogoOnline(true));
 
   const CUOTA_MB = 2048; // 2 GB por tienda
   async function cargarResumenStorageDrawer() {
@@ -270,7 +288,7 @@
     const librePct = Math.max(0, 100 - usadoPct);
     $('resumenLinea1').textContent = `Tienes ${stats.productos} productos · ${stats.fotos} fotos`;
     $('resumenBarraFill').style.width = `${usadoPct}%`;
-    $('resumenLinea2').textContent = `${librePct}% de espacio libre`;
+    $('resumenLinea2').textContent = `Tenés un ${librePct}% de espacio LIBRE`;
     box.classList.remove('oculto');
   }
 

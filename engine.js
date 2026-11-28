@@ -235,6 +235,15 @@
         try { resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: controlador.signal }); }
         finally { clearTimeout(tiempo); }
         if (!resp.ok) {
+          let cuerpo = null;
+          try { cuerpo = await resp.json(); } catch {}
+          if (resp.status === 503 && cuerpo?.mantenimiento) {
+            const error = new Error('En mantenimiento');
+            error.noReintentar = true;
+            error.mantenimiento = true;
+            error.cliente = cuerpo.cliente || null;
+            throw error;
+          }
           const error = new Error('Servidor HTTP ' + resp.status);
           error.noReintentar = resp.status >= 400 && resp.status < 500;
           throw error;
@@ -288,6 +297,7 @@
       datosLocales.set(slug, base);
       return base;
     } catch (error) {
+      if (error.mantenimiento) throw error;
       const respaldo = existente || recuperarRespaldo(slug);
       if (respaldo) {
         respaldo.aviso = 'Mostrando la última versión guardada por un problema temporal de conexión.';
@@ -486,6 +496,15 @@
       mostrarAviso(base.aviso);
     } catch (error) {
       if (actual !== peticion) return;
+      if (error.mantenimiento) {
+        if (error.cliente) aplicarMarca(error.cliente);
+        const card = nodo('div', 'mantenimiento');
+        card.append(nodo('div', 'mantenimiento-icono', '🚜'));
+        card.append(nodo('h1', '', '¡Hola! Estamos en mantenimiento'));
+        card.append(nodo('p', '', 'Volveremos pronto.'));
+        principal.replaceChildren(card);
+        return;
+      }
       principal.replaceChildren(nodo('div', 'error',
         'No se pudo cargar el catálogo. ' + (error.message || 'Error de conexión') +
         '. Volvé a intentarlo en unos momentos.'));

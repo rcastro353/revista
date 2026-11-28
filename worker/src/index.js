@@ -280,12 +280,26 @@ async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
 
   try {
     const cliente = await env.DB.prepare(
-      `SELECT id, slug, nombre, color_hex, whatsapp, logo_url, favicon_url, splash_url
-       FROM clients WHERE lower(slug) = ? AND activo = 1 LIMIT 1`
+      `SELECT id, slug, nombre, activo, color_hex, whatsapp, logo_url, favicon_url, splash_url
+       FROM clients WHERE lower(slug) = ? LIMIT 1`
     ).bind(slug).first();
 
     if (!cliente) {
-      return jsonResp({ error: 'Catálogo no encontrado o desactivado.' }, 404, request, env);
+      return jsonResp({ error: 'Catálogo no encontrado.' }, 404, request, env);
+    }
+
+    const r2Base = env.R2_PUBLIC_URL || '';
+    if (!cliente.activo) {
+      return jsonResp({
+        mantenimiento: true,
+        cliente: {
+          nombre: String(cliente.nombre || cliente.slug).trim(),
+          slug: String(cliente.slug).trim(),
+          color: String(cliente.color_hex || '#77b6d4').trim(),
+          logo: resolverFoto(cliente.logo_url, r2Base),
+          favicon: resolverFoto(cliente.favicon_url, r2Base)
+        }
+      }, 503, request, env);
     }
 
     if (!isPing && ctx?.waitUntil) {
@@ -299,7 +313,6 @@ async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
        ORDER BY orden DESC, created_at DESC`
     ).bind(cliente.id).all();
 
-    const r2Base = env.R2_PUBLIC_URL || '';
     const payload = {
       cliente: {
         nombre: String(cliente.nombre || cliente.slug).trim(),
