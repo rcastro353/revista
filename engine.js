@@ -445,51 +445,322 @@
     nav.classList.toggle('oculto', paginas <= 1);
   }
 
-  function renderClientes(clientes) {
+  // --- Demo interactiva 100% local en la portada (/) — 0 almacenamiento en servidor ---
+  const DEMO_WPP_VENTAS = '50581536640';
+  const DEMO_COLORES = ['#77b6d4', '#e07a9a', '#181a1f', '#128c4a', '#d97706', '#6366f1'];
+  const demoState = {
+    modo: 'editor', // 'editor' | 'preview'
+    nombre: '',
+    whatsapp: '',
+    color: '#77b6d4',
+    logoUrl: '',
+    categoriaActiva: '',
+    productos: [
+      { nombre: '', precio: '', categoria: 'General', fotoUrl: '' }
+    ]
+  };
+
+  function limpiarBarraDemo() {
+    document.getElementById('demoBarraPreview')?.remove();
+  }
+
+  function renderDemoBuilder() {
+    limpiarBarraDemo();
+    document.documentElement.style.setProperty('--marca', demoState.color);
+    document.documentElement.style.setProperty('--sobre-marca', colorContraste(demoState.color));
     $('tituloMarca').textContent = 'REVISTA';
-    $('lema').textContent = 'Elegí un catálogo';
+    $('lema').textContent = 'Catálogos digitales para tu negocio';
     $('logo').classList.add('oculto');
-    document.title = 'REVISTA · Catálogos';
-    const cab = nodo('div', 'intro');
-    cab.append(nodo('h1', '', 'Catálogos disponibles'));
-    const lista = nodo('div', 'lista-clientes');
-    for (const c of clientes) {
-      const a = nodo('a', 'cliente', c.nombre + ' →');
-      a.href = '/' + encodeURIComponent(c.slug);
-      lista.append(a);
-    }
-    principal.replaceChildren(cab, lista);
+    document.title = 'REVISTA · Probá tu catálogo digital';
     nav.classList.add('oculto');
+
+    const wrap = nodo('div', 'demo-wrap');
+
+    const hero = nodo('div', 'demo-hero');
+    hero.append(nodo('h1', '', 'Probá tu propio catálogo en 30 segundos'));
+    hero.append(nodo('p', '', 'Cargá hasta 4 productos de prueba desde tu galería y mirá al instante cómo se vería tu tienda en REVISTA.'));
+    wrap.append(hero);
+
+    // Tarjeta 1: Tu tienda
+    const cardTienda = nodo('div', 'demo-card');
+    cardTienda.append(nodo('h2', '', '1. Datos de tu negocio'));
+
+    const cNombre = nodo('label', 'demo-campo');
+    cNombre.append(nodo('span', '', 'Nombre de tu tienda *'));
+    const inpNombre = document.createElement('input');
+    inpNombre.type = 'text';
+    inpNombre.placeholder = 'Ej: Boutique Sofía';
+    inpNombre.value = demoState.nombre;
+    inpNombre.addEventListener('input', e => { demoState.nombre = e.target.value; });
+    cNombre.append(inpNombre);
+
+    const cWpp = nodo('label', 'demo-campo');
+    cWpp.append(nodo('span', '', 'Tu WhatsApp (opcional)'));
+    const inpWpp = document.createElement('input');
+    inpWpp.type = 'tel';
+    inpWpp.inputMode = 'tel';
+    inpWpp.placeholder = 'Ej: 8888 9999';
+    inpWpp.value = demoState.whatsapp;
+    inpWpp.addEventListener('input', e => { demoState.whatsapp = e.target.value; });
+    cWpp.append(inpWpp);
+
+    const cColor = nodo('div', 'demo-campo');
+    cColor.append(nodo('span', '', 'Color de tu marca'));
+    const filaColores = nodo('div', 'demo-colores');
+    for (const hex of DEMO_COLORES) {
+      const sw = nodo('button', 'demo-swatch' + (demoState.color.toLowerCase() === hex ? ' activo' : ''));
+      sw.type = 'button';
+      sw.style.background = hex;
+      sw.setAttribute('aria-label', 'Color ' + hex);
+      sw.addEventListener('click', () => {
+        demoState.color = hex;
+        document.documentElement.style.setProperty('--marca', hex);
+        renderDemoBuilder();
+      });
+      filaColores.append(sw);
+    }
+    const inpColor = document.createElement('input');
+    inpColor.type = 'color';
+    inpColor.className = 'demo-color-input';
+    inpColor.value = demoState.color;
+    inpColor.addEventListener('input', e => {
+      demoState.color = e.target.value;
+      document.documentElement.style.setProperty('--marca', demoState.color);
+    });
+    filaColores.append(inpColor);
+    cColor.append(filaColores);
+
+    const cLogo = nodo('div', 'demo-campo');
+    cLogo.append(nodo('span', '', 'Logo (opcional)'));
+    const logoRow = nodo('div', 'demo-logo-row');
+    if (demoState.logoUrl) {
+      const imgLogo = nodo('img', 'demo-logo-prev');
+      imgLogo.src = demoState.logoUrl;
+      imgLogo.alt = 'Logo';
+      logoRow.append(imgLogo);
+    }
+    const btnLogo = nodo('button', 'demo-btn-secundario', demoState.logoUrl ? 'Cambiar logo' : '+ Subir logo');
+    btnLogo.type = 'button';
+    btnLogo.style.width = 'auto';
+    btnLogo.style.padding = '0 14px';
+    const inpLogoFile = document.createElement('input');
+    inpLogoFile.type = 'file';
+    inpLogoFile.accept = 'image/*';
+    inpLogoFile.className = 'oculto';
+    inpLogoFile.addEventListener('change', e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (demoState.logoUrl) URL.revokeObjectURL(demoState.logoUrl);
+      demoState.logoUrl = URL.createObjectURL(file);
+      renderDemoBuilder();
+    });
+    btnLogo.addEventListener('click', () => inpLogoFile.click());
+    logoRow.append(btnLogo, inpLogoFile);
+    cLogo.append(logoRow);
+
+    cardTienda.append(cNombre, cWpp, cColor, cLogo);
+    wrap.append(cardTienda);
+
+    // Tarjeta 2: Hasta 4 productos
+    const cardProds = nodo('div', 'demo-card');
+    cardProds.append(nodo('h2', '', `2. Tus productos de prueba (${demoState.productos.length}/4)`));
+
+    demoState.productos.forEach((p, idx) => {
+      const item = nodo('div', 'demo-prod-item');
+      const head = nodo('div', 'demo-prod-head');
+      head.append(nodo('span', '', `Producto ${idx + 1}`));
+      if (demoState.productos.length > 1) {
+        const btnQ = nodo('button', 'demo-btn-quitar', 'Quitar');
+        btnQ.type = 'button';
+        btnQ.addEventListener('click', () => {
+          if (p.fotoUrl) URL.revokeObjectURL(p.fotoUrl);
+          demoState.productos.splice(idx, 1);
+          renderDemoBuilder();
+        });
+        head.append(btnQ);
+      }
+      item.append(head);
+
+      const grid = nodo('div', 'demo-prod-grid');
+      const btnFoto = nodo('button', 'demo-foto-btn');
+      btnFoto.type = 'button';
+      if (p.fotoUrl) {
+        const im = document.createElement('img');
+        im.src = p.fotoUrl;
+        im.alt = 'Foto';
+        btnFoto.append(im);
+      } else {
+        btnFoto.innerHTML = '<span>📷</span><span>Foto</span>';
+      }
+      const inpFoto = document.createElement('input');
+      inpFoto.type = 'file';
+      inpFoto.accept = 'image/*';
+      inpFoto.className = 'oculto';
+      inpFoto.addEventListener('change', e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (p.fotoUrl) URL.revokeObjectURL(p.fotoUrl);
+        p.fotoUrl = URL.createObjectURL(file);
+        renderDemoBuilder();
+      });
+      btnFoto.addEventListener('click', () => inpFoto.click());
+
+      const fields = nodo('div', 'demo-prod-fields');
+      const inNom = document.createElement('input');
+      inNom.type = 'text';
+      inNom.placeholder = 'Nombre del producto';
+      inNom.value = p.nombre;
+      inNom.addEventListener('input', e => { p.nombre = e.target.value; });
+
+      const fila2 = nodo('div', 'demo-prod-fila2');
+      const inPre = document.createElement('input');
+      inPre.type = 'number';
+      inPre.inputMode = 'decimal';
+      inPre.placeholder = 'Precio (C$)';
+      inPre.value = p.precio;
+      inPre.addEventListener('input', e => { p.precio = e.target.value; });
+
+      const inCat = document.createElement('input');
+      inCat.type = 'text';
+      inCat.placeholder = 'Categoría';
+      inCat.value = p.categoria;
+      inCat.addEventListener('input', e => { p.categoria = e.target.value; });
+
+      fila2.append(inPre, inCat);
+      fields.append(inNom, fila2);
+      grid.append(btnFoto, inpFoto, fields);
+      item.append(grid);
+      cardProds.append(item);
+    });
+
+    if (demoState.productos.length < 4) {
+      const btnAdd = nodo('button', 'demo-btn-secundario', '+ Agregar otro producto');
+      btnAdd.type = 'button';
+      btnAdd.addEventListener('click', () => {
+        demoState.productos.push({ nombre: '', precio: '', categoria: 'General', fotoUrl: '' });
+        renderDemoBuilder();
+      });
+      cardProds.append(btnAdd);
+    }
+    wrap.append(cardProds);
+
+    const errDemo = nodo('div', 'error oculto', '');
+    wrap.append(errDemo);
+
+    const btnGenerar = nodo('button', 'demo-btn-primario', '✨ Ver mi catálogo REVISTA');
+    btnGenerar.type = 'button';
+    btnGenerar.addEventListener('click', () => {
+      errDemo.classList.add('oculto');
+      const nombreTienda = demoState.nombre.trim();
+      const validos = demoState.productos.filter(p => p.nombre.trim());
+      if (!nombreTienda) {
+        errDemo.textContent = 'Escribí el nombre de tu tienda para generar tu vista previa.';
+        errDemo.classList.remove('oculto');
+        inpNombre.focus();
+        return;
+      }
+      if (!validos.length) {
+        errDemo.textContent = 'Agregá al menos 1 producto con nombre para ver tu catálogo.';
+        errDemo.classList.remove('oculto');
+        return;
+      }
+      demoState.modo = 'preview';
+      demoState.categoriaActiva = '';
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      renderDemoPreview();
+    });
+    wrap.append(btnGenerar);
+
+    const foot = nodo('p', 'demo-footer-link');
+    foot.innerHTML = '¿Ya tenés tu tienda en REVISTA? <a href="/admin">Iniciar sesión →</a>';
+    wrap.append(foot);
+
+    principal.replaceChildren(wrap);
+  }
+
+  function renderDemoPreview() {
+    const nombreTienda = demoState.nombre.trim() || 'Mi Tienda';
+    const productos = demoState.productos
+      .filter(p => p.nombre.trim())
+      .map(p => {
+        const cat = (p.categoria || 'General').trim() || 'General';
+        return {
+          nombre: p.nombre.trim(),
+          codigo: '',
+          precio: String(p.precio || '').trim(),
+          descuento: '',
+          promocion: false,
+          categorias: [cat],
+          claves: [normalizar(cat)],
+          fotos: p.fotoUrl ? [p.fotoUrl] : []
+        };
+      });
+
+    const mapaCat = new Map();
+    for (const p of productos) {
+      for (const c of p.categorias) {
+        if (!mapaCat.has(normalizar(c))) mapaCat.set(normalizar(c), c);
+      }
+    }
+    const listaCats = [...mapaCat.values()].sort((a, b) => a.localeCompare(b, 'es'));
+    const baseDemo = {
+      slug: 'demo',
+      nombre: nombreTienda,
+      fecha: Date.now(),
+      productos,
+      categorias: listaCats,
+      conf: {
+        logo: demoState.logoUrl || '',
+        favicon: '',
+        color: formatoColor(demoState.color),
+        whatsapp: numeroWhatsApp(demoState.whatsapp)
+      },
+      aviso: ''
+    };
+
+    const datos = datosPagina(baseDemo, demoState.categoriaActiva || listaCats[0], 1);
+    renderCatalogo(datos);
+
+    // Interceptar botones de categoría dentro de la demo para navegar localmente sin tocar la URL
+    principal.querySelectorAll('.categorias button').forEach((btn, i) => {
+      const cat = datos.categorias[i];
+      const clon = btn.cloneNode(true);
+      clon.addEventListener('click', () => {
+        demoState.categoriaActiva = cat;
+        renderDemoPreview();
+      });
+      btn.replaceWith(clon);
+    });
+
+    limpiarBarraDemo();
+    const barra = nodo('div', 'demo-barra-preview');
+    barra.id = 'demoBarraPreview';
+    const btnVolver = nodo('button', '', '← Editar demo');
+    btnVolver.type = 'button';
+    btnVolver.addEventListener('click', () => {
+      demoState.modo = 'editor';
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      renderDemoBuilder();
+    });
+    const cta = nodo('a', 'demo-cta-wpp', 'Quiero mi catálogo oficial por WhatsApp →');
+    const msg = encodeURIComponent(`Hola, probé la demo de REVISTA para mi negocio "${nombreTienda}" y quiero mi enlace oficial.`);
+    cta.href = `https://wa.me/${DEMO_WPP_VENTAS}?text=${msg}`;
+    cta.target = '_blank';
+    cta.rel = 'noopener noreferrer';
+    barra.append(btnVolver, cta);
+    document.body.append(barra);
   }
 
   async function cargar() {
     const actual = ++peticion;
+    limpiarBarraDemo();
+    if (!estado.slug) {
+      renderDemoBuilder();
+      return;
+    }
     principal.replaceChildren(nodo('p', 'estado', 'Cargando catálogo…'));
     nav.classList.add('oculto');
     try {
-      if (!estado.slug) {
-        try {
-          const respuesta = await solicitar(API_BASE + '/api/catalog');
-          if (!respuesta.valor || !Array.isArray(respuesta.valor.clientes))
-            throw new Error('La lista de clientes no tiene el formato esperado.');
-          try { localStorage.setItem('revista-lista-d1-v1', JSON.stringify({
-            fecha: Date.now(), clientes: respuesta.valor.clientes
-          })); } catch {}
-          if (actual === peticion) renderClientes(respuesta.valor.clientes);
-        } catch (error) {
-          let respaldo = null;
-          try {
-            const guardado = JSON.parse(localStorage.getItem('revista-lista-d1-v1') || 'null');
-            if (guardado && Date.now() - guardado.fecha < RESERVA_MS) respaldo = guardado.clientes;
-          } catch {}
-          if (!respaldo) throw error;
-          if (actual === peticion) {
-            renderClientes(respaldo);
-            mostrarAviso('Lista de catálogos guardada temporalmente: puede estar desactualizada.');
-          }
-        }
-        return;
-      }
       const base = await obtenerDatos(estado.slug);
       if (actual !== peticion) return;
       renderCatalogo(datosPagina(base, estado.categoria, estado.pagina));
