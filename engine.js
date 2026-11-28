@@ -456,7 +456,10 @@
     logoUrl: '',
     categoriaActiva: '',
     productos: [
-      { nombre: '', precio: '', categoria: 'General', fotoUrl: '' }
+      { nombre: '', precio: '', fotos: ['', '', ''] },
+      { nombre: '', precio: '', fotos: ['', '', ''] },
+      { nombre: '', precio: '', fotos: ['', '', ''] },
+      { nombre: '', precio: '', fotos: ['', '', ''] }
     ]
   };
 
@@ -563,62 +566,76 @@
     cardTienda.append(cNombre, cWpp, cColor, cLogo);
     wrap.append(cardTienda);
 
-    // Tarjeta 2: Hasta 4 productos
+    // Tarjeta 2: 4 productos fijos (2 obligatorios + 2 opcionales)
     const cardProds = nodo('div', 'demo-card');
     const head2 = nodo('div', 'demo-card-head');
-    head2.append(nodo('h2', '', 'Tus productos de prueba'), nodo('span', 'demo-step-num', `${demoState.productos.length} / 4`));
+    head2.append(nodo('h2', '', 'Tus productos de prueba'), nodo('span', 'demo-step-num', 'Paso 2'));
     cardProds.append(head2);
 
-    const SVG_CAM = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
+    const SVG_PLUS = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 
     demoState.productos.forEach((p, idx) => {
+      const obligatorio = idx < 2;
       const item = nodo('div', 'demo-prod-item');
       const head = nodo('div', 'demo-prod-head');
-      head.append(nodo('span', '', `Producto ${idx + 1}`));
-      if (demoState.productos.length > 1) {
-        const btnQ = nodo('button', 'demo-btn-quitar', 'Quitar');
-        btnQ.type = 'button';
-        btnQ.addEventListener('click', () => {
-          if (p.fotoUrl) URL.revokeObjectURL(p.fotoUrl);
-          demoState.productos.splice(idx, 1);
-          renderDemoBuilder();
-        });
-        head.append(btnQ);
-      }
+      head.append(
+        nodo('span', '', `Producto ${idx + 1}`),
+        nodo('span', obligatorio ? 'demo-badge-req' : 'demo-badge-opt', obligatorio ? 'Obligatorio · mín. 2 fotos' : 'Opcional')
+      );
       item.append(head);
 
-      const grid = nodo('div', 'demo-prod-grid');
-      const btnFoto = nodo('button', 'demo-foto-btn');
-      btnFoto.type = 'button';
-      if (p.fotoUrl) {
-        const im = document.createElement('img');
-        im.src = p.fotoUrl;
-        im.alt = 'Foto';
-        btnFoto.append(im);
-      } else {
-        btnFoto.innerHTML = `${SVG_CAM}<span>Subir foto</span>`;
-      }
-      const inpFoto = document.createElement('input');
-      inpFoto.type = 'file';
-      inpFoto.accept = 'image/*';
-      inpFoto.className = 'oculto';
-      inpFoto.addEventListener('change', e => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        if (p.fotoUrl) URL.revokeObjectURL(p.fotoUrl);
-        p.fotoUrl = URL.createObjectURL(file);
-        renderDemoBuilder();
-      });
-      btnFoto.addEventListener('click', () => inpFoto.click());
+      const gridFotos = nodo('div', 'demo-fotos-grid');
+      for (let j = 0; j < 3; j++) {
+        const slotWrap = nodo('div', 'demo-foto-wrap');
+        const urlFoto = p.fotos[j];
+        const btnFoto = nodo('button', 'demo-foto-slot' + (urlFoto ? ' con-foto' : ''));
+        btnFoto.type = 'button';
+        btnFoto.setAttribute('aria-label', `Foto ${j + 1} de Producto ${idx + 1}`);
+        if (urlFoto) {
+          const im = document.createElement('img');
+          im.src = urlFoto;
+          im.alt = `Foto ${j + 1}`;
+          btnFoto.append(im);
+        } else {
+          const marcaReq = obligatorio && j < 2 ? ' *' : '';
+          btnFoto.innerHTML = `${SVG_PLUS}<span>Foto ${j + 1}${marcaReq}</span>`;
+        }
+        const inpFoto = document.createElement('input');
+        inpFoto.type = 'file';
+        inpFoto.accept = 'image/*';
+        inpFoto.className = 'oculto';
+        inpFoto.addEventListener('change', e => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          if (p.fotos[j]) URL.revokeObjectURL(p.fotos[j]);
+          p.fotos[j] = URL.createObjectURL(file);
+          renderDemoBuilder();
+        });
+        btnFoto.addEventListener('click', () => inpFoto.click());
+        slotWrap.append(btnFoto, inpFoto);
 
-      const fields = nodo('div', 'demo-prod-fields');
+        if (urlFoto) {
+          const btnDel = nodo('button', 'demo-foto-del', '×');
+          btnDel.type = 'button';
+          btnDel.setAttribute('aria-label', 'Quitar foto');
+          btnDel.addEventListener('click', e => {
+            e.stopPropagation();
+            URL.revokeObjectURL(p.fotos[j]);
+            p.fotos[j] = '';
+            renderDemoBuilder();
+          });
+          slotWrap.append(btnDel);
+        }
+        gridFotos.append(slotWrap);
+      }
+
+      const filaNP = nodo('div', 'demo-prod-fila-np');
       const inNom = document.createElement('input');
       inNom.type = 'text';
-      inNom.placeholder = 'Nombre del producto';
+      inNom.placeholder = obligatorio ? 'Nombre del producto *' : 'Nombre del producto';
       inNom.value = p.nombre;
       inNom.addEventListener('input', e => { p.nombre = e.target.value; });
 
-      const fila2 = nodo('div', 'demo-prod-fila2');
       const inPre = document.createElement('input');
       inPre.type = 'number';
       inPre.inputMode = 'decimal';
@@ -626,28 +643,10 @@
       inPre.value = p.precio;
       inPre.addEventListener('input', e => { p.precio = e.target.value; });
 
-      const inCat = document.createElement('input');
-      inCat.type = 'text';
-      inCat.placeholder = 'Categoría';
-      inCat.value = p.categoria;
-      inCat.addEventListener('input', e => { p.categoria = e.target.value; });
-
-      fila2.append(inPre, inCat);
-      fields.append(inNom, fila2);
-      grid.append(btnFoto, inpFoto, fields);
-      item.append(grid);
+      filaNP.append(inNom, inPre);
+      item.append(gridFotos, filaNP);
       cardProds.append(item);
     });
-
-    if (demoState.productos.length < 4) {
-      const btnAdd = nodo('button', 'demo-btn-secundario', '+ Agregar otro producto');
-      btnAdd.type = 'button';
-      btnAdd.addEventListener('click', () => {
-        demoState.productos.push({ nombre: '', precio: '', categoria: 'General', fotoUrl: '' });
-        renderDemoBuilder();
-      });
-      cardProds.append(btnAdd);
-    }
     wrap.append(cardProds);
 
     const errDemo = nodo('div', 'error oculto', '');
@@ -658,17 +657,20 @@
     btnGenerar.addEventListener('click', () => {
       errDemo.classList.add('oculto');
       const nombreTienda = demoState.nombre.trim();
-      const validos = demoState.productos.filter(p => p.nombre.trim());
       if (!nombreTienda) {
         errDemo.textContent = 'Escribí el nombre de tu tienda para generar tu vista previa.';
         errDemo.classList.remove('oculto');
         inpNombre.focus();
         return;
       }
-      if (!validos.length) {
-        errDemo.textContent = 'Agregá al menos 1 producto con nombre para ver tu catálogo.';
-        errDemo.classList.remove('oculto');
-        return;
+      for (let i = 0; i < 2; i++) {
+        const prod = demoState.productos[i];
+        const cantFotos = prod.fotos.filter(Boolean).length;
+        if (!prod.nombre.trim() || cantFotos < 2) {
+          errDemo.textContent = `Producto ${i + 1} es obligatorio: escribí su nombre y subí al menos 2 fotos.`;
+          errDemo.classList.remove('oculto');
+          return;
+        }
       }
       demoState.modo = 'preview';
       demoState.categoriaActiva = '';
@@ -688,28 +690,20 @@
     document.body.classList.remove('modo-demo-builder');
     const nombreTienda = demoState.nombre.trim() || 'Mi Tienda';
     const productos = demoState.productos
-      .filter(p => p.nombre.trim())
-      .map(p => {
-        const cat = (p.categoria || 'General').trim() || 'General';
-        return {
-          nombre: p.nombre.trim(),
-          codigo: '',
-          precio: String(p.precio || '').trim(),
-          descuento: '',
-          promocion: false,
-          categorias: [cat],
-          claves: [normalizar(cat)],
-          fotos: p.fotoUrl ? [p.fotoUrl] : []
-        };
-      });
+      .map((p, idx) => ({ p, idx, fotos: p.fotos.filter(Boolean) }))
+      .filter(({ p, fotos }) => p.nombre.trim() || fotos.length)
+      .map(({ p, idx, fotos }) => ({
+        nombre: p.nombre.trim() || `Producto ${idx + 1}`,
+        codigo: '',
+        precio: String(p.precio || '').trim(),
+        descuento: '',
+        promocion: false,
+        categorias: ['Catálogo'],
+        claves: ['catalogo'],
+        fotos
+      }));
 
-    const mapaCat = new Map();
-    for (const p of productos) {
-      for (const c of p.categorias) {
-        if (!mapaCat.has(normalizar(c))) mapaCat.set(normalizar(c), c);
-      }
-    }
-    const listaCats = [...mapaCat.values()].sort((a, b) => a.localeCompare(b, 'es'));
+    const listaCats = ['Catálogo'];
     const baseDemo = {
       slug: 'demo',
       nombre: nombreTienda,
@@ -725,7 +719,7 @@
       aviso: ''
     };
 
-    const datos = datosPagina(baseDemo, demoState.categoriaActiva || listaCats[0], 1);
+    const datos = datosPagina(baseDemo, 'Catálogo', 1);
     renderCatalogo(datos);
 
     // Interceptar botones de categoría dentro de la demo para navegar localmente sin tocar la URL
