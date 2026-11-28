@@ -23,6 +23,7 @@
     storageCache: new Map(), // slug -> { productos, fotos, total_mb }
     productos: [],
     papelera: [],
+    papeleraFotos: [],
     seccion: 'catalogo',
     filtroCategoria: '',
     busqueda: '',
@@ -231,7 +232,7 @@
     return res;
   }
 
-  // --- Verificación real "Online" + Almacenamiento lazy (solo al abrir menú) ---
+  // --- Verificación real + Almacenamiento lazy (2 GB por tienda, sin tecnicismos) ---
   async function verificarCatalogoOnline() {
     const pill = $('drawerEstadoOnline');
     pill.className = 'estado-pill cargando';
@@ -242,14 +243,15 @@
       const d = await resp.json();
       if (d?.cliente?.slug) {
         pill.className = 'estado-pill online';
-        pill.textContent = '● Catálogo Online';
+        pill.textContent = '● Todo funciona bien';
       } else throw new Error();
     } catch {
       pill.className = 'estado-pill offline';
-      pill.textContent = '● Catálogo con problema';
+      pill.textContent = '● Revisar conexión';
     }
   }
 
+  const CUOTA_MB = 2048; // 2 GB por tienda
   async function cargarResumenStorageDrawer() {
     const box = $('drawerResumenTienda');
     if (!state.cliente?.slug) { box.classList.add('oculto'); return; }
@@ -264,8 +266,11 @@
         return;
       }
     }
+    const usadoPct = Math.min(100, Math.max(1, Math.round((stats.total_mb / CUOTA_MB) * 100)));
+    const librePct = Math.max(0, 100 - usadoPct);
     $('resumenLinea1').textContent = `Tienes ${stats.productos} productos · ${stats.fotos} fotos`;
-    $('resumenLinea2').textContent = `Tu tienda pesa ${stats.total_mb} MB (BD + fotos)`;
+    $('resumenBarraFill').style.width = `${usadoPct}%`;
+    $('resumenLinea2').textContent = `${librePct}% de espacio libre`;
     box.classList.remove('oculto');
   }
 
@@ -280,6 +285,7 @@
     state.visitas = data.visitas || { hoy: 0, mes: 0 };
     state.productos = data.productos || [];
     state.papelera = data.papelera || [];
+    state.papeleraFotos = data.papelera_fotos || [];
 
     if (state.seccion === 'super') aplicarTemaSuperAdmin();
     else aplicarBrandingApp(state.cliente);
@@ -298,12 +304,12 @@
     $('statHoy').textContent = String(state.visitas.hoy || 0);
     $('statMes').textContent = String(state.visitas.mes || 0);
     $('badgeCountCatalogo').textContent = String(state.productos.length);
-    $('badgeCountPapelera').textContent = String(state.papelera.length);
+    $('badgeCountPapelera').textContent = String(state.papelera.length + state.papeleraFotos.length);
     $('drawerWppUsuario').textContent = `Sesión: ${formatoTelefono(state.user?.whatsapp)} (${state.user?.role === 'superadmin' ? 'Super Admin' : 'Tienda'})`;
 
     const urlPublica = `${location.origin}/${encodeURIComponent(c.slug)}`;
     $('drawerAbrirWeb').href = urlPublica;
-    $('drawerAbrirWeb').textContent = `/${c.slug} ↗`;
+    $('drawerAbrirWeb').textContent = 'Abrir catálogo ↗';
 
     const esSuper = state.user?.role === 'superadmin';
     $('btnNavSuper').classList.toggle('oculto', !esSuper);
@@ -603,48 +609,98 @@
     renderCatalogo();
   }
 
-  // --- Papelera ---
+  // --- Papelera (productos + fotos eliminadas, 7 días) ---
   function renderPapelera() {
     const cont = $('listaPapelera');
     cont.replaceChildren();
-    if (!state.papelera.length) {
+    if (!state.papelera.length && !state.papeleraFotos.length) {
       cont.innerHTML = '<div class="estado-vacio"><p>La papelera está vacía.</p></div>';
       return;
     }
-    for (const p of state.papelera) {
-      const card = document.createElement('div');
-      card.className = 'card-papelera';
-      const foto0 = p.fotos?.[0]?.url || '';
-      if (foto0) {
+
+    if (state.papelera.length) {
+      const h = document.createElement('h4');
+      h.className = 'papelera-subtitulo';
+      h.textContent = `Productos eliminados (${state.papelera.length})`;
+      cont.append(h);
+
+      for (const p of state.papelera) {
+        const card = document.createElement('div');
+        card.className = 'card-papelera';
+        const foto0 = p.fotos?.[0]?.url || '';
+        if (foto0) {
+          const img = document.createElement('img');
+          img.className = 'fila-thumb';
+          img.src = foto0;
+          img.alt = p.nombre;
+          card.append(img);
+        }
+        const info = document.createElement('div');
+        info.className = 'fila-textos';
+        const diasPasados = p.deleted_at
+          ? Math.floor((Date.now() - new Date(p.deleted_at.replace(' ', 'T') + 'Z').getTime()) / 86400000)
+          : 0;
+        const restantes = Math.max(1, 7 - diasPasados);
+        info.innerHTML = `<h3 class="fila-nombre">${p.nombre}</h3><div class="fila-codigo">Quedan ~${restantes} día${restantes === 1 ? '' : 's'}</div>`;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-primario btn-compacto';
+        btn.textContent = 'Restaurar';
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/admin/products/${encodeURIComponent(p.id)}/restore`, { method: 'POST' });
+            state.storageCache.delete(state.cliente.slug);
+            toast('Producto restaurado al catálogo');
+            await cargarBootstrap();
+          } catch (err) { toast(err.message); }
+        });
+
+        card.append(info, btn);
+        cont.append(card);
+      }
+    }
+
+    if (state.papeleraFotos.length) {
+      const h = document.createElement('h4');
+      h.className = 'papelera-subtitulo';
+      h.textContent = `Fotos eliminadas (${state.papeleraFotos.length})`;
+      cont.append(h);
+
+      for (const f of state.papeleraFotos) {
+        const card = document.createElement('div');
+        card.className = 'card-papelera';
         const img = document.createElement('img');
         img.className = 'fila-thumb';
-        img.src = foto0;
-        img.alt = p.nombre;
+        img.src = f.url;
+        img.alt = f.producto_nombre;
         card.append(img);
+
+        const info = document.createElement('div');
+        info.className = 'fila-textos';
+        const diasPasados = f.deleted_at
+          ? Math.floor((Date.now() - new Date(f.deleted_at.replace(' ', 'T') + 'Z').getTime()) / 86400000)
+          : 0;
+        const restantes = Math.max(1, 7 - diasPasados);
+        const codTxt = f.producto_codigo ? ` (#${f.producto_codigo})` : '';
+        info.innerHTML = `<h3 class="fila-nombre">${f.producto_nombre}${codTxt}</h3><div class="fila-codigo">Foto eliminada · quedan ~${restantes} día${restantes === 1 ? '' : 's'}</div>`;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-primario btn-compacto';
+        btn.textContent = 'Restaurar';
+        btn.addEventListener('click', async () => {
+          try {
+            await api(`/api/admin/trash-photos/${encodeURIComponent(f.id)}/restore`, { method: 'POST' });
+            state.storageCache.delete(state.cliente.slug);
+            toast('Foto restaurada a la prenda');
+            await cargarBootstrap();
+          } catch (err) { toast(err.message); }
+        });
+
+        card.append(info, btn);
+        cont.append(card);
       }
-      const info = document.createElement('div');
-      info.className = 'fila-textos';
-      const diasPasados = p.deleted_at
-        ? Math.floor((Date.now() - new Date(p.deleted_at.replace(' ', 'T') + 'Z').getTime()) / 86400000)
-        : 0;
-      const restantes = Math.max(1, 7 - diasPasados);
-      info.innerHTML = `<h3 class="fila-nombre">${p.nombre}</h3><div class="fila-codigo">Quedan ~${restantes} día${restantes === 1 ? '' : 's'}</div>`;
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn-primario btn-compacto';
-      btn.textContent = 'Restaurar';
-      btn.addEventListener('click', async () => {
-        try {
-          await api(`/api/admin/products/${encodeURIComponent(p.id)}/restore`, { method: 'POST' });
-          state.storageCache.delete(state.cliente.slug);
-          toast('Producto restaurado al catálogo');
-          await cargarBootstrap();
-        } catch (err) { toast(err.message); }
-      });
-
-      card.append(info, btn);
-      cont.append(card);
     }
   }
 
@@ -794,10 +850,24 @@
       return;
     }
     const nombre = $('prodNombre').value.trim();
+    const codigo = $('prodCodigo').value.trim();
+    const precioRaw = $('prodPrecio').value.trim();
     if (!nombre) {
       errEl.textContent = 'Escribí el nombre del producto.';
       errEl.classList.remove('oculto');
       $('prodNombre').focus();
+      return;
+    }
+    if (!codigo) {
+      errEl.textContent = 'Escribí el código del producto.';
+      errEl.classList.remove('oculto');
+      $('prodCodigo').focus();
+      return;
+    }
+    if (!(Number(precioRaw) > 0)) {
+      errEl.textContent = 'Ingresá un precio válido.';
+      errEl.classList.remove('oculto');
+      $('prodPrecio').focus();
       return;
     }
     if (state.catsSeleccionadas.length < 1) {
@@ -818,10 +888,10 @@
     const payload = {
       slug: state.cliente.slug,
       nombre,
-      codigo: $('prodCodigo').value.trim(),
+      codigo,
       categoria_1: state.catsSeleccionadas[0] || '',
       categoria_2: state.catsSeleccionadas[1] || '',
-      precio: $('prodPrecio').value.trim(),
+      precio: precioRaw,
       promocion,
       precio_descuento: promocion ? descuentoRaw : '',
       tallas: $('prodTallas').value.trim(),
@@ -928,6 +998,8 @@
         const passReal = t.acceso?.password || '—';
         const wppLogin = formatoTelefono(t.acceso?.whatsapp || t.whatsapp);
 
+        const nDisp = Number(t.dispositivos_activos || 0);
+        const dispTxt = nDisp === 1 ? 'en 1 dispositivo' : `en ${nDisp} dispositivos`;
         card.innerHTML = `
           <div class="tienda-super-top">
             <div>
@@ -941,6 +1013,7 @@
             <span>🖼️ ${t.total_fotos ?? 0} fotos</span>
             <span>💾 ${t.peso_mb ?? 0} MB</span>
             <span>👁 ${t.visitas_mes} visitas/mes</span>
+            <span>📱 ${dispTxt}</span>
           </div>
           <div class="tienda-credenciales">
             <div class="cred-fila"><span>WhatsApp login:</span><span class="cred-valor">${wppLogin}</span></div>
@@ -972,7 +1045,19 @@
         bBackup.textContent = 'Descargar BD (.json)';
         bBackup.addEventListener('click', () => descargarBackup(t.slug));
 
-        btns.append(bGestionar, bEditar, bBackup);
+        const bCerrarSes = document.createElement('button');
+        bCerrarSes.type = 'button';
+        bCerrarSes.className = 'btn-peligro-suave btn-compacto';
+        bCerrarSes.textContent = 'Cerrar todas las sesiones';
+        bCerrarSes.addEventListener('click', () => {
+          $('sesionesTiendaId').value = t.id;
+          $('textoCerrarSesiones').textContent = `Para desconectar todos los dispositivos de "${t.nombre}" por seguridad, ingresá una nueva contraseña.`;
+          $('sesionesNuevaPass').value = '';
+          $('sesionesError').classList.add('oculto');
+          $('modalCerrarSesiones').classList.remove('oculto');
+        });
+
+        btns.append(bGestionar, bEditar, bBackup, bCerrarSes);
         card.append(btns);
         cont.append(card);
       }
@@ -1029,6 +1114,12 @@
   function cerrarDrawer() { $('drawerOverlay').classList.add('oculto'); }
 
   function cerrarSesion() {
+    if (state.token) {
+      fetch(`${API_BASE}/api/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${state.token}` }
+      }).catch(() => {});
+    }
     state.token = '';
     state.user = null;
     try { localStorage.removeItem(SESSION_KEY); } catch {}
@@ -1036,6 +1127,38 @@
     $('loginPassword').value = '';
     mostrarVista('vistaLogin');
   }
+
+  $('btnCerrarModalSesiones').addEventListener('click', () => $('modalCerrarSesiones').classList.add('oculto'));
+  $('formCerrarSesiones').addEventListener('submit', async e => {
+    e.preventDefault();
+    const errEl = $('sesionesError');
+    errEl.classList.add('oculto');
+    const id = $('sesionesTiendaId').value;
+    const pass = $('sesionesNuevaPass').value.trim();
+    if (pass.length < 4) {
+      errEl.textContent = 'La nueva contraseña debe tener al menos 4 caracteres.';
+      errEl.classList.remove('oculto');
+      return;
+    }
+    const btn = $('btnConfirmarCerrarSesiones');
+    btn.disabled = true;
+    btn.textContent = 'Aplicando…';
+    try {
+      await api(`/api/super/clients/${encodeURIComponent(id)}/logout-all`, {
+        method: 'POST',
+        body: JSON.stringify({ password: pass })
+      });
+      $('modalCerrarSesiones').classList.add('oculto');
+      toast('Contraseña cambiada y todas las sesiones cerradas');
+      await cargarTiendasSuper();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('oculto');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Cambiar contraseña y cerrar sesiones';
+    }
+  });
 
   // --- Eventos ---
   $('btnToggleLoginPass').addEventListener('click', () => {

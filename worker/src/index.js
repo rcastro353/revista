@@ -184,10 +184,17 @@ async function autenticar(request, env) {
   if (!match) return null;
   const claims = await verifyJwt(match[1].trim(), env.AUTH_SECRET);
   if (!claims?.uid) return null;
+  if (claims.sid) {
+    const ses = await env.DB.prepare(
+      "SELECT id FROM sessions WHERE id = ? AND expires_at > datetime('now') LIMIT 1"
+    ).bind(claims.sid).first();
+    if (!ses) return null;
+  }
   const user = await env.DB.prepare(
     'SELECT id, whatsapp, role, client_id, activo FROM users WHERE id = ? AND activo = 1 LIMIT 1'
   ).bind(claims.uid).first();
-  return user || null;
+  if (!user) return null;
+  return { ...user, sid: claims.sid || '' };
 }
 
 async function purgarCacheCatalogo(slug, request) {
@@ -388,7 +395,13 @@ async function handleLogin(request, env) {
     return jsonResp({ error: 'WhatsApp o contraseña incorrectos.' }, 401, request, env);
   }
 
-  const token = await signJwt({ uid: user.id, role: user.role, cid: user.client_id }, env.AUTH_SECRET);
+  const sid = 'ses_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  const expIso = new Date(Date.now() + JWT_EXP_SEC * 1000).toISOString().replace('T', ' ').slice(0, 19);
+  await env.DB.prepare(
+    'INSERT INTO sessions (id, user_id, client_id, expires_at) VALUES (?, ?, ?, ?)'
+  ).bind(sid, user.id, user.client_id || null, expIso).run();
+
+  const token = await signJwt({ uid: user.id, role: user.role, cid: user.client_id, sid }, env.AUTH_SECRET);
   let slug = '';
   if (user.client_id) {
     const c = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(user.client_id).first();
@@ -398,6 +411,13 @@ async function handleLogin(request, env) {
     token,
     user: { id: user.id, whatsapp: user.whatsapp, role: user.role, client_id: user.client_id, slug }
   }, 200, request, env);
+}
+
+async function handleLogout(user, request, env) {
+  if (user?.sid) {
+    await env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(user.sid).run();
+  }
+  return jsonResp({ ok: true }, 200, request, env);
 }
 
 async function handleCheckWhatsApp(request, env) {
@@ -481,6 +501,56 @@ function mapProductAdmin(p, r2Base) {
   };
 }
 
+// --- Renombrar fotos nuevas a <slug>/<categoria>_<codigo>_<n>.jpg ---
+function slugParte(v) {
+  return String(v || '')
+    .trim()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+async function renombrarFotosProducto(env, slug, categoria1, codigo, fotosKeys) {
+  const baseCat = slugParte(categoria1) || 'catalogo';
+  const baseCod = slugParte(codigo) || 'item';
+  const prefijoBase = `${slug}/${baseCat}_${baseCod}_`;
+  const resultado = [];
+  const usadasEnLote = new Set(fotosKeys);
+
+  for (const key of fotosKeys) {
+    const nombreArchivo = key.split('/').pop() || '';
+    // Solo renombrar fotos recién subidas (formato temporal <timestamp>-<rand>.jpg)
+    if (!/^\d{13}-[a-f0-9]{10}\.jpg$/i.test(nombreArchivo)) {
+      resultado.push(key);
+      continue;
+    }
+    try {
+      const obj = await env.FOTOS.get(key);
+      if (!obj) { resultado.push(key); continue; }
+      let seq = 1;
+      let nuevaClave = `${prefijoBase}${seq}.jpg`;
+      while (usadasEnLote.has(nuevaClave) || (await env.FOTOS.head(nuevaClave))) {
+        seq++;
+        nuevaClave = `${prefijoBase}${seq}.jpg`;
+      }
+      usadasEnLote.add(nuevaClave);
+      const buf = await obj.arrayBuffer();
+      await env.FOTOS.put(nuevaClave, buf, {
+        httpMetadata: {
+          contentType: 'image/jpeg',
+          cacheControl: 'public, max-age=31536000, immutable'
+        }
+      });
+      await env.FOTOS.delete(key).catch(() => {});
+      resultado.push(nuevaClave);
+    } catch {
+      resultado.push(key);
+    }
+  }
+  return resultado;
+}
+
 // --- Endpoints autenticados de tienda ---
 async function handleBootstrap(user, url, request, env) {
   const slugParam = url.searchParams.get('slug') || '';
@@ -491,12 +561,19 @@ async function handleBootstrap(user, url, request, env) {
   const hoy = fechaNicaraguaISO();
   const mesPrefix = hoy.slice(0, 7) + '%';
 
-  const [prodsRes, trashRes, visHoyRes, visMesRes] = await Promise.all([
+  const [prodsRes, trashRes, trashPhotosRes, visHoyRes, visMesRes] = await Promise.all([
     env.DB.prepare(
       `SELECT * FROM products WHERE client_id = ? AND deleted_at IS NULL ORDER BY orden DESC, created_at DESC`
     ).bind(tienda.id).all(),
     env.DB.prepare(
       `SELECT * FROM products WHERE client_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`
+    ).bind(tienda.id).all(),
+    env.DB.prepare(
+      `SELECT tp.id, tp.product_id, tp.r2_key, tp.deleted_at, p.nombre AS producto_nombre, p.codigo AS producto_codigo
+       FROM trash_photos tp
+       LEFT JOIN products p ON p.id = tp.product_id
+       WHERE tp.client_id = ?
+       ORDER BY tp.deleted_at DESC`
     ).bind(tienda.id).all(),
     env.DB.prepare('SELECT total FROM visits WHERE client_id = ? AND dia = ?').bind(tienda.id, hoy).first(),
     env.DB.prepare('SELECT COALESCE(SUM(total), 0) AS total FROM visits WHERE client_id = ? AND dia LIKE ?').bind(tienda.id, mesPrefix).first()
@@ -517,8 +594,41 @@ async function handleBootstrap(user, url, request, env) {
       mes: Number(visMesRes?.total || 0)
     },
     productos: (prodsRes.results || []).map(p => mapProductAdmin(p, r2Base)),
-    papelera: (trashRes.results || []).map(p => mapProductAdmin(p, r2Base))
+    papelera: (trashRes.results || []).map(p => mapProductAdmin(p, r2Base)),
+    papelera_fotos: (trashPhotosRes.results || []).map(f => ({
+      id: f.id,
+      product_id: f.product_id || '',
+      producto_nombre: f.producto_nombre || 'Producto',
+      producto_codigo: f.producto_codigo || '',
+      key: f.r2_key,
+      url: resolverFoto(f.r2_key, r2Base),
+      deleted_at: f.deleted_at
+    }))
   }, 200, request, env);
+}
+
+async function handleRestoreTrashPhoto(user, trashPhotoId, request, env) {
+  const row = await env.DB.prepare('SELECT * FROM trash_photos WHERE id = ? LIMIT 1').bind(trashPhotoId).first();
+  if (!row) return jsonResp({ error: 'Foto no encontrada en papelera.' }, 404, request, env);
+  if (user.role !== 'superadmin' && row.client_id !== user.client_id) {
+    return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
+  }
+  const prod = await env.DB.prepare('SELECT id, client_id, fotos FROM products WHERE id = ? LIMIT 1').bind(row.product_id).first();
+  if (!prod) return jsonResp({ error: 'El producto original ya no existe.' }, 404, request, env);
+
+  const fotos = parseJsonArray(prod.fotos).filter(Boolean);
+  if (fotos.length >= 3 && !fotos.includes(row.r2_key)) {
+    return jsonResp({ error: 'Esa prenda ya tiene 3 fotos. Quitá una primero para restaurar esta.' }, 400, request, env);
+  }
+  if (!fotos.includes(row.r2_key)) fotos.push(row.r2_key);
+
+  await env.DB.prepare("UPDATE products SET fotos = ?, updated_at = datetime('now') WHERE id = ?")
+    .bind(JSON.stringify(fotos), prod.id).run();
+  await env.DB.prepare('DELETE FROM trash_photos WHERE id = ?').bind(trashPhotoId).run();
+
+  const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(row.client_id).first();
+  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  return jsonResp({ ok: true }, 200, request, env);
 }
 
 async function handleCreateProduct(user, request, env) {
@@ -527,24 +637,28 @@ async function handleCreateProduct(user, request, env) {
   if (!tienda) return jsonResp({ error: 'Sin permiso para esta tienda.' }, 403, request, env);
 
   const nombre = String(body.nombre || '').trim();
+  const codigo = String(body.codigo || '').trim();
   const cat1 = String(body.categoria_1 || '').trim();
   const cat2 = String(body.categoria_2 || '').trim();
+  const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : NaN;
   if (!nombre) return jsonResp({ error: 'Escribí el nombre del producto.' }, 400, request, env);
-  if (!cat1) return jsonResp({ error: 'Elegí al menos la Categoría 1.' }, 400, request, env);
+  if (!codigo) return jsonResp({ error: 'Escribí el código del producto.' }, 400, request, env);
+  if (!Number.isFinite(precio) || precio <= 0) return jsonResp({ error: 'Indicá un precio válido.' }, 400, request, env);
+  if (!cat1) return jsonResp({ error: 'Elegí al menos 1 categoría.' }, 400, request, env);
 
   const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
   const r2Base = env.R2_PUBLIC_URL || '';
-  const fotos = (Array.isArray(body.fotos) ? body.fotos : [])
+  let fotos = (Array.isArray(body.fotos) ? body.fotos : [])
     .map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '')
     .filter(Boolean).slice(0, 3);
+  fotos = await renombrarFotosProducto(env, tienda.slug, cat1, codigo, fotos);
 
-  const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : null;
   const promocion = body.promocion ? 1 : 0;
   const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
     ? Number(body.precio_descuento) : null;
 
   if (promocion && !(descuento > 0)) {
-    return jsonResp({ error: 'Indicá el precio de oferta para activar la promoción.' }, 400, request, env);
+    return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
   }
 
   const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(orden), 0) AS m FROM products WHERE client_id = ?')
@@ -557,9 +671,9 @@ async function handleCreateProduct(user, request, env) {
       (id, client_id, nombre, codigo, categorias, categoria_1, categoria_2, precio, promocion, precio_descuento, tallas, colores, descripcion, fotos, activo, orden)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
-    id, tienda.id, nombre, String(body.codigo || '').trim(),
+    id, tienda.id, nombre, codigo,
     JSON.stringify(cats), cat1, cats[1] || '',
-    Number.isFinite(precio) ? precio : null,
+    precio,
     promocion,
     Number.isFinite(descuento) ? descuento : null,
     String(body.tallas || '').trim(),
@@ -594,13 +708,17 @@ async function handleUpdateProduct(user, prodId, request, env) {
   }
 
   const nombre = String(body.nombre ?? existente.nombre).trim();
+  const codigo = String(body.codigo ?? existente.codigo).trim();
   const cat1 = String(body.categoria_1 ?? existente.categoria_1).trim();
   const cat2 = String(body.categoria_2 ?? existente.categoria_2).trim();
+  const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : NaN;
   if (!nombre) return jsonResp({ error: 'Escribí el nombre del producto.' }, 400, request, env);
-  if (!cat1) return jsonResp({ error: 'Elegí al menos la Categoría 1.' }, 400, request, env);
+  if (!codigo) return jsonResp({ error: 'Escribí el código del producto.' }, 400, request, env);
+  if (!Number.isFinite(precio) || precio <= 0) return jsonResp({ error: 'Indicá un precio válido.' }, 400, request, env);
+  if (!cat1) return jsonResp({ error: 'Elegí al menos 1 categoría.' }, 400, request, env);
 
   const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
-  const fotosNuevas = Array.isArray(body.fotos)
+  let fotosNuevas = Array.isArray(body.fotos)
     ? body.fotos.map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '').filter(Boolean).slice(0, 3)
     : parseJsonArray(existente.fotos);
 
@@ -615,12 +733,15 @@ async function handleUpdateProduct(user, prodId, request, env) {
     }
   }
 
-  const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : null;
+  if (tienda?.slug) {
+    fotosNuevas = await renombrarFotosProducto(env, tienda.slug, cat1, codigo, fotosNuevas);
+  }
+
   const promocion = body.promocion ? 1 : 0;
   const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
     ? Number(body.precio_descuento) : null;
   if (promocion && !(descuento > 0)) {
-    return jsonResp({ error: 'Indicá el precio de oferta para activar la promoción.' }, 400, request, env);
+    return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
   }
 
   await env.DB.prepare(
@@ -632,11 +753,11 @@ async function handleUpdateProduct(user, prodId, request, env) {
      WHERE id = ?`
   ).bind(
     nombre,
-    String(body.codigo ?? existente.codigo).trim(),
+    codigo,
     JSON.stringify(cats),
     cat1,
     cats[1] || '',
-    Number.isFinite(precio) ? precio : null,
+    precio,
     promocion,
     Number.isFinite(descuento) ? descuento : null,
     String(body.tallas ?? existente.tallas).trim(),
@@ -812,17 +933,37 @@ async function handleSuperListClients(request, env) {
 
   const r2Base = env.R2_PUBLIC_URL || '';
   const tiendas = await Promise.all((results || []).map(async c => {
-    const storage = await calcularAlmacenamientoTienda(env, c.id, c.slug).catch(() => ({ fotos: 0, total_mb: 0 }));
+    const [storage, sesRow] = await Promise.all([
+      calcularAlmacenamientoTienda(env, c.id, c.slug).catch(() => ({ fotos: 0, total_mb: 0 })),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE client_id = ? AND expires_at > datetime('now')").bind(c.id).first().catch(() => ({ n: 0 }))
+    ]);
     return {
       ...mapClientAdmin(c, r2Base),
       total_productos: Number(c.total_productos || 0),
       total_fotos: storage.fotos,
       peso_mb: storage.total_mb,
+      dispositivos_activos: Number(sesRow?.n || 0),
       visitas_mes: Number(c.visitas_mes || 0),
       acceso: userByClient.get(c.id) || null
     };
   }));
   return jsonResp({ tiendas }, 200, request, env);
+}
+
+async function handleSuperLogoutAll(clientId, request, env) {
+  const c = await env.DB.prepare('SELECT id, slug FROM clients WHERE id = ? LIMIT 1').bind(clientId).first();
+  if (!c) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
+  const body = await request.json().catch(() => ({}));
+  const newPass = String(body.password || '').trim();
+  if (newPass.length < 4) {
+    return jsonResp({ error: 'Debés ingresar una nueva contraseña (mínimo 4 caracteres) para cerrar todas las sesiones.' }, 400, request, env);
+  }
+  const passEnc = await encryptPassword(newPass, env.AUTH_SECRET);
+  await env.DB.prepare(
+    "UPDATE users SET password_enc = ?, updated_at = datetime('now') WHERE client_id = ? AND role = 'client'"
+  ).bind(passEnc, clientId).run();
+  await env.DB.prepare('DELETE FROM sessions WHERE client_id = ?').bind(clientId).run();
+  return jsonResp({ ok: true }, 200, request, env);
 }
 
 async function handleSuperCreateClient(request, env) {
@@ -1003,10 +1144,11 @@ async function ejecutarMantenimientoDiario(env) {
     }
   } catch (e) { console.error('Cron trash_photos purge error:', String(e)); }
 
-  // 4. Eliminar visitas con más de 90 días
+  // 4. Eliminar visitas con más de 90 días y sesiones expiradas
   try {
     await env.DB.prepare("DELETE FROM visits WHERE dia < date('now', '-90 days')").run();
-  } catch (e) { console.error('Cron visits purge error:', String(e)); }
+    await env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
+  } catch (e) { console.error('Cron visits/sessions purge error:', String(e)); }
 }
 
 // --- Router principal ---
@@ -1037,16 +1179,21 @@ export default {
       if (path === '/api/auth/check-whatsapp' && method === 'POST') return await handleCheckWhatsApp(request, env);
 
       // Autenticados (Admin / Clienta / Super Admin)
-      if (path.startsWith('/api/admin/') || path.startsWith('/api/super/')) {
+      if (path === '/api/auth/logout' || path.startsWith('/api/admin/') || path.startsWith('/api/super/')) {
         const user = await autenticar(request, env);
         if (!user) return jsonResp({ error: 'Sesión expirada. Volvé a iniciar sesión.' }, 401, request, env);
 
+        if (path === '/api/auth/logout' && method === 'POST') return await handleLogout(user, request, env);
         if (path === '/api/admin/bootstrap' && method === 'GET') return await handleBootstrap(user, url, request, env);
         if (path === '/api/admin/storage' && method === 'GET') return await handleAdminStorage(user, url, request, env);
         if (path === '/api/admin/products' && method === 'POST') return await handleCreateProduct(user, request, env);
         if (path === '/api/admin/upload' && method === 'POST') return await handleUpload(user, request, env);
         if (path === '/api/admin/settings' && method === 'PATCH') return await handleUpdateSettings(user, request, env);
 
+        const matchRestorePhoto = path.match(/^\/api\/admin\/trash-photos\/([^/]+)\/restore$/);
+        if (matchRestorePhoto && method === 'POST') {
+          return await handleRestoreTrashPhoto(user, decodeURIComponent(matchRestorePhoto[1]), request, env);
+        }
         const matchRestore = path.match(/^\/api\/admin\/products\/([^/]+)\/restore$/);
         if (matchRestore && method === 'POST') {
           return await handleRestoreProduct(user, decodeURIComponent(matchRestore[1]), request, env);
@@ -1067,6 +1214,10 @@ export default {
           if (path === '/api/super/clients' && method === 'GET') return await handleSuperListClients(request, env);
           if (path === '/api/super/clients' && method === 'POST') return await handleSuperCreateClient(request, env);
           if (path === '/api/super/backup' && method === 'GET') return await handleSuperBackup(url, request, env);
+          const matchLogoutAll = path.match(/^\/api\/super\/clients\/([^/]+)\/logout-all$/);
+          if (matchLogoutAll && method === 'POST') {
+            return await handleSuperLogoutAll(decodeURIComponent(matchLogoutAll[1]), request, env);
+          }
           const matchClient = path.match(/^\/api\/super\/clients\/([^/]+)$/);
           if (matchClient && method === 'PATCH') {
             return await handleSuperUpdateClient(decodeURIComponent(matchClient[1]), request, env);

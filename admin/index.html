@@ -12,8 +12,8 @@
   <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
   <link id="faviconLink" rel="icon" type="image/svg+xml" href="/admin/icon.svg">
   <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon.svg">
-  <link rel="stylesheet" href="/admin/admin.css?v=20261127-02">
-  <script src="/admin/admin.js?v=20261127-02" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261127-03">
+  <script src="/admin/admin.js?v=20261127-03" defer></script>
 </head>
 <body>
   <!-- Banner sin internet -->
@@ -179,6 +179,7 @@
         <!-- Resumen minimalista de almacenamiento de la tienda -->
         <div id="drawerResumenTienda" class="drawer-resumen-storage oculto">
           <div id="resumenLinea1" class="resumen-linea-1"></div>
+          <div class="resumen-barra-wrap"><div id="resumenBarraFill" class="resumen-barra-fill" style="width:0%"></div></div>
           <div id="resumenLinea2" class="resumen-linea-2"></div>
         </div>
 
@@ -214,7 +215,7 @@
     <!-- SECCIÓN 2: PAPELERA (7 DÍAS) -->
     <main id="secPapelera" class="contenido-principal oculto">
       <div class="seccion-pad">
-        <p class="aviso-suave">Los productos eliminados se conservan aquí <strong>7 días</strong> antes de borrarse definitivamente junto con sus fotos.</p>
+        <p class="aviso-suave">Los productos y fotos eliminados se conservan aquí <strong>7 días</strong> antes de borrarse definitivamente.</p>
         <div id="listaPapelera" class="lista-papelera"></div>
       </div>
     </main>
@@ -226,13 +227,13 @@
           <h3>Datos del catálogo</h3>
           <label class="campo">
             <span>WhatsApp público (el botón verde del catálogo)</span>
-            <input id="cfgWhatsapp" type="tel" inputmode="tel" placeholder="Ej: 7718 4766">
+            <input id="cfgWhatsapp" type="tel" inputmode="tel">
           </label>
           <label class="campo">
             <span>Color principal de tu marca</span>
             <div class="color-row">
               <input id="cfgColorPicker" type="color" value="#77b6d4" class="color-swatch">
-              <input id="cfgColorHex" type="text" value="#77b6d4" maxlength="7" placeholder="#77b6d4">
+              <input id="cfgColorHex" type="text" value="#77b6d4" maxlength="7">
             </div>
           </label>
         </div>
@@ -300,17 +301,17 @@
 
         <label class="campo">
           <span>Nombre del producto *</span>
-          <input id="prodNombre" type="text" required placeholder="Ej: BLUSA SOHO" autocomplete="off">
+          <input id="prodNombre" type="text" required autocomplete="off">
         </label>
 
         <label class="campo">
-          <span>Código</span>
-          <input id="prodCodigo" type="text" placeholder="Ej: 7483" autocomplete="off">
+          <span>Código *</span>
+          <input id="prodCodigo" type="text" required autocomplete="off">
         </label>
 
         <label class="campo">
-          <span>Precio (C$)</span>
-          <input id="prodPrecio" type="number" inputmode="decimal" step="any" min="0" placeholder="350">
+          <span>Precio (C$) *</span>
+          <input id="prodPrecio" type="number" inputmode="decimal" step="any" min="0" required>
         </label>
 
         <!-- Descuento discreto debajo de Precio -->
@@ -322,15 +323,15 @@
           </label>
           <label id="campoDescuento" class="campo oculto">
             <span>Precio con descuento (C$) *</span>
-            <input id="prodDescuento" type="number" inputmode="decimal" step="any" min="0" placeholder="200">
+            <input id="prodDescuento" type="number" inputmode="decimal" step="any" min="0">
           </label>
         </div>
 
-        <!-- Un solo listado de categorías (elegir mínimo 1, máximo 2; sin crear nuevas) -->
+        <!-- Un solo listado de categorías -->
         <div class="bloque-campo">
           <div class="bloque-cabecera">
             <span class="label-titulo">Categoría *</span>
-            <span class="texto-ayuda">Elegí hasta 2</span>
+            <span class="texto-ayuda-destacada">Puedes elegir 2 máx</span>
           </div>
           <div id="pickerCategorias" class="picker-categorias"></div>
         </div>
@@ -341,16 +342,16 @@
             <div class="fila-dos">
               <label class="campo">
                 <span>Tallas</span>
-                <input id="prodTallas" type="text" placeholder="S, M, L">
+                <input id="prodTallas" type="text">
               </label>
               <label class="campo">
                 <span>Colores</span>
-                <input id="prodColores" type="text" placeholder="Negro, Blanco">
+                <input id="prodColores" type="text">
               </label>
             </div>
             <label class="campo">
               <span>Descripción</span>
-              <textarea id="prodDescripcion" rows="2" placeholder="Notas adicionales…"></textarea>
+              <textarea id="prodDescripcion" rows="2"></textarea>
             </label>
           </div>
         </details>
@@ -362,6 +363,26 @@
         <button id="btnCancelarModal" type="button" class="btn-secundario">Cancelar</button>
         <button id="btnGuardarProducto" type="submit" form="formProducto" class="btn-primario">Guardar</button>
       </footer>
+    </div>
+  </div>
+
+  <!-- Modal Super Admin: Cerrar todas las sesiones (exige nueva contraseña) -->
+  <div id="modalCerrarSesiones" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="tituloCerrarSesiones">
+    <div class="modal-dialogo">
+      <div class="modal-dialogo-head">
+        <h2 id="tituloCerrarSesiones">Cerrar todas las sesiones</h2>
+        <button id="btnCerrarModalSesiones" type="button" class="btn-cerrar-x" aria-label="Cerrar">×</button>
+      </div>
+      <form id="formCerrarSesiones" class="form-vertical" novalidate>
+        <input id="sesionesTiendaId" type="hidden">
+        <p id="textoCerrarSesiones" class="texto-suave"></p>
+        <label class="campo">
+          <span>Nueva contraseña obligatoria *</span>
+          <input id="sesionesNuevaPass" type="text" required autocomplete="off">
+        </label>
+        <p id="sesionesError" class="alerta-error oculto" role="alert"></p>
+        <button id="btnConfirmarCerrarSesiones" type="submit" class="btn-primario btn-bloque">Cambiar contraseña y cerrar sesiones</button>
+      </form>
     </div>
   </div>
 
