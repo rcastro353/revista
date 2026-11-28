@@ -450,24 +450,10 @@
       return;
     }
 
-    const grupos = new Map();
-    for (const p of filtrados) {
-      const g = p.categoria_1 || '⚠️ Sin categoría';
-      if (!grupos.has(g)) grupos.set(g, []);
-      grupos.get(g).push(p);
-    }
-    const nombresGrupos = [...grupos.keys()].sort((a, b) => a.localeCompare(b, 'es'));
-
     const frag = document.createDocumentFragment();
-    for (const nombreGrupo of nombresGrupos) {
-      const h = document.createElement('div');
-      h.className = 'grupo-header';
-      h.textContent = nombreGrupo;
-      frag.append(h);
-
-      for (const p of grupos.get(nombreGrupo)) {
-        const fila = document.createElement('article');
-        fila.className = 'fila-producto' + (p.activo ? '' : ' oculto-catalogo');
+    const agregarFila = (p) => {
+      const fila = document.createElement('article');
+      fila.className = 'fila-producto' + (p.activo ? '' : ' oculto-catalogo');
 
         if (state.modoSeleccion) {
           const cb = document.createElement('input');
@@ -586,7 +572,26 @@
             abrirModalProducto(p);
           }
         });
-        frag.append(fila);
+      frag.append(fila);
+    };
+
+    if (!state.filtroCategoria) {
+      // En "Todas las categorías": orden inverso a la BD SQL (más recientes primero, sin agrupar por categoría)
+      for (const p of filtrados) agregarFila(p);
+    } else {
+      const grupos = new Map();
+      for (const p of filtrados) {
+        const g = p.categoria_1 || '⚠️ Sin categoría';
+        if (!grupos.has(g)) grupos.set(g, []);
+        grupos.get(g).push(p);
+      }
+      const nombresGrupos = [...grupos.keys()].sort((a, b) => a.localeCompare(b, 'es'));
+      for (const nombreGrupo of nombresGrupos) {
+        const h = document.createElement('div');
+        h.className = 'grupo-header';
+        h.textContent = nombreGrupo;
+        frag.append(h);
+        for (const p of grupos.get(nombreGrupo)) agregarFila(p);
       }
     }
     cont.append(frag);
