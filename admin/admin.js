@@ -1674,6 +1674,66 @@
 
   $('btnDescargarRespaldo').addEventListener('click', () => descargarBackup(''));
 
+  // --- Instalación inteligente de PWA (Android/Tablet 1 toque · iPhone/iPad guía 2 pasos) ---
+  let deferredInstallPrompt = null;
+  const esStandalone = () =>
+    window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const ua = navigator.userAgent || '';
+  const esIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const esSafariIOS = esIOS && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|WhatsApp|FBAN|FBAV|Instagram/i.test(ua);
+  const esMovilOTablet = esIOS || /Android|Tablet|Mobile/i.test(ua);
+
+  function actualizarBotonesInstalar() {
+    const mostrar = !esStandalone() && (Boolean(deferredInstallPrompt) || esMovilOTablet);
+    $('btnInstalarLogin')?.classList.toggle('oculto', !mostrar);
+    $('btnInstalarDrawer')?.classList.toggle('oculto', !mostrar);
+  }
+
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    actualizarBotonesInstalar();
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    actualizarBotonesInstalar();
+    toast('App instalada en tu dispositivo');
+  });
+
+  async function manejarInstalarPwa() {
+    if (deferredInstallPrompt) {
+      try {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice?.outcome === 'accepted') deferredInstallPrompt = null;
+        actualizarBotonesInstalar();
+        return;
+      } catch {}
+    }
+
+    const nombreApp = state.cliente?.nombre || $('loginTitulo')?.textContent || 'tu tienda';
+    $('tituloInstalarPwa').textContent = `Instalar ${nombreApp}`;
+    const cont = $('contenidoInstalarPwa');
+    if (esIOS) {
+      cont.innerHTML = `
+        ${esSafariIOS ? '' : '<div class="aviso-safari">Primero abrí este enlace en <strong>Safari</strong> para poder instalar la app en tu iPhone o iPad.</div>'}
+        <div class="paso-item"><span class="paso-num">1</span><span>Tocá el botón <strong>Compartir</strong> (el cuadrito con la flecha hacia arriba <strong>⬆️</strong>) en la barra de Safari.</span></div>
+        <div class="paso-item"><span class="paso-num">2</span><span>Bajá un poco y tocá <strong>"Agregar a pantalla de inicio"</strong> → <strong>Agregar</strong>.</span></div>
+      `;
+    } else {
+      cont.innerHTML = `
+        <div class="paso-item"><span class="paso-num">1</span><span>Tocá el menú <strong>⋮</strong> arriba a la derecha en Chrome.</span></div>
+        <div class="paso-item"><span class="paso-num">2</span><span>Tocá <strong>"Instalar aplicación"</strong> o <strong>"Agregar a la pantalla principal"</strong>.</span></div>
+      `;
+    }
+    $('modalInstalarPwa').classList.remove('oculto');
+  }
+
+  $('btnInstalarLogin')?.addEventListener('click', manejarInstalarPwa);
+  $('btnInstalarDrawer')?.addEventListener('click', () => { cerrarDrawer(); manejarInstalarPwa(); });
+  $('btnCerrarInstalarPwa')?.addEventListener('click', () => $('modalInstalarPwa').classList.add('oculto'));
+  actualizarBotonesInstalar();
+
   // --- Inicio ---
   async function init() {
     state.slugRuta = leerSlugDeRuta();

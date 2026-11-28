@@ -12,8 +12,8 @@
   <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
   <link id="faviconLink" rel="icon" type="image/svg+xml" href="/admin/icon.svg">
   <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon.svg">
-  <link rel="stylesheet" href="/admin/admin.css?v=20261128-05">
-  <script src="/admin/admin.js?v=20261128-05" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261128-06">
+  <script src="/admin/admin.js?v=20261128-06" defer></script>
 </head>
 <body>
   <!-- Banner sin internet -->
@@ -53,6 +53,7 @@
         <p id="loginError" class="alerta-error oculto" role="alert"></p>
         <button id="btnLogin" type="submit" class="btn-primario btn-bloque">Entrar</button>
         <button id="btnAbrirOlvide" type="button" class="btn-link-suave">¿Olvidaste tu contraseña?</button>
+        <button id="btnInstalarLogin" type="button" class="btn-instalar-pwa oculto">📲 Instalar app en este dispositivo</button>
       </form>
     </div>
   </section>
@@ -187,6 +188,7 @@
         </div>
 
         <div class="drawer-footer">
+          <button id="btnInstalarDrawer" type="button" class="btn-instalar-pwa oculto">📲 Instalar app</button>
           <span id="drawerWppUsuario" class="etiqueta-suave"></span>
           <button id="btnCerrarSesion" type="button" class="btn-peligro-suave btn-bloque">Cerrar sesión</button>
         </div>
@@ -490,6 +492,17 @@
         <button id="btnConfirmarCropCircular" type="button" class="btn-primario btn-bloque">Usar logo circular</button>
         <button id="btnLogoNoCircular" type="button" class="btn-link-suave">No es circular (subir forma original)</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal guía rápida para instalar app (iPhone / iPad / navegador) -->
+  <div id="modalInstalarPwa" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="tituloInstalarPwa">
+    <div class="modal-dialogo">
+      <div class="modal-dialogo-head">
+        <h2 id="tituloInstalarPwa">Instalar app</h2>
+        <button id="btnCerrarInstalarPwa" type="button" class="btn-cerrar-x" aria-label="Cerrar">×</button>
+      </div>
+      <div id="contenidoInstalarPwa" class="form-vertical pasos-instalar"></div>
     </div>
   </div>
 
