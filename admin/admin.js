@@ -1,10 +1,11 @@
-// REVISTA Control · PWA móvil (iPhone + Tablets Android, solo con internet)
+// REVISTA Control · PWA móvil (iPhone + Tablets Android + PC, solo con internet)
 (() => {
   'use strict';
 
   const API_BASE = 'https://revista-api.revista-backend.workers.dev';
   const SESSION_KEY = 'revista-admin-jwt-v1';
   const PROMO_FILTER = '__PROMO__';
+  const SIN_CAT_FILTER = '__SIN_CAT__';
   const $ = id => document.getElementById(id);
 
   const SVG_OJO_ABIERTO = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -19,6 +20,7 @@
     cliente: null,
     tiendas: [],
     visitas: { hoy: 0, mes: 0 },
+    storageCache: new Map(), // slug -> { productos, fotos, total_mb }
     productos: [],
     papelera: [],
     seccion: 'catalogo',
@@ -28,16 +30,15 @@
     seleccionados: new Set(),
     editando: null,
     fotosForm: [null, null, null],
-    cat1: '',
-    cat2: '',
-    categoriasExtra: new Set(),
+    catsSeleccionadas: [], // máximo 2 [cat1, cat2]
     slotActivo: 0,
     assetKindActivo: '',
     guardando: false,
-    tiendasSuper: []
+    tiendasSuper: [],
+    superModalCats: []
   };
 
-  // --- Control de conexión (solo con internet) ---
+  // --- Solo con internet ---
   function actualizarEstadoRed() {
     $('bannerOffline').classList.toggle('oculto', navigator.onLine !== false);
   }
@@ -93,7 +94,18 @@
     return q ? q.trim().toLowerCase() : '';
   }
 
-  // --- Branding dinámico (nombre, logo, favicon, splash y manifest para instalar en iPhone/Android) ---
+  // --- Tema visual: neutro/propio para Super Admin, personalizado para cada tienda ---
+  function aplicarTemaSuperAdmin() {
+    document.documentElement.style.setProperty('--marca', '#181a1f');
+    document.documentElement.style.setProperty('--sobre-marca', '#ffffff');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#181a1f');
+    document.title = 'REVISTA · Super Admin';
+    $('appLogo').src = '/admin/icon.svg';
+    $('appLogo').classList.remove('oculto');
+    $('drawerLogo').src = '/admin/icon.svg';
+    $('drawerLogo').classList.remove('oculto');
+  }
+
   function aplicarBrandingApp(brand) {
     if (!brand) return;
     const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(brand.color || brand.color_hex || '')
@@ -117,6 +129,9 @@
       $('appLogo').classList.remove('oculto');
       $('drawerLogo').src = logo;
       $('drawerLogo').classList.remove('oculto');
+    } else {
+      $('appLogo').classList.add('oculto');
+      $('drawerLogo').classList.add('oculto');
     }
     if (splash) {
       $('splashImg').src = splash;
@@ -127,9 +142,8 @@
       $('appleIconLink').href = favicon;
     }
 
-    // Manifest dinámico para que al instalar desde /admin/<slug> tome el nombre y logo del negocio
     try {
-      const startUrl = brand.slug ? `/admin/${encodeURIComponent(brand.slug)}` : '/admin/';
+      const startUrl = brand.slug ? `/admin/?tienda=${encodeURIComponent(brand.slug)}` : '/admin/';
       const manifestObj = {
         name: nombre,
         short_name: nombre.slice(0, 14),
@@ -172,9 +186,8 @@
     return data;
   }
 
-  // --- Compresión suave a JPG alta calidad tipo revista (NO WebP) ---
+  // --- Compresión suave a JPG alta calidad tipo revista ---
   async function prepararJpgAltaCalidad(file, maxLado = 1800, calidad = 0.90) {
-    // Si ya es JPG y pesa <= 450 KB, la dejamos tal cual sin recomprimir
     if ((file.type === 'image/jpeg' || file.type === 'image/jpg') && file.size <= 450 * 1024) {
       return file;
     }
@@ -213,10 +226,12 @@
     form.append('kind', kind);
     const ext = kind === 'product' ? 'jpg' : (blobOrFile.type === 'image/png' ? 'png' : 'jpg');
     form.append('file', blobOrFile, `imagen.${ext}`);
-    return await api('/api/admin/upload', { method: 'POST', body: form });
+    const res = await api('/api/admin/upload', { method: 'POST', body: form });
+    state.storageCache.delete(state.cliente.slug);
+    return res;
   }
 
-  // --- Carga de datos y verificación real "Online" ---
+  // --- Verificación real "Online" + Almacenamiento lazy (solo al abrir menú) ---
   async function verificarCatalogoOnline() {
     const pill = $('drawerEstadoOnline');
     pill.className = 'estado-pill cargando';
@@ -235,6 +250,25 @@
     }
   }
 
+  async function cargarResumenStorageDrawer() {
+    const box = $('drawerResumenTienda');
+    if (!state.cliente?.slug) { box.classList.add('oculto'); return; }
+    const slug = state.cliente.slug;
+    let stats = state.storageCache.get(slug);
+    if (!stats) {
+      try {
+        stats = await api(`/api/admin/storage?slug=${encodeURIComponent(slug)}`);
+        state.storageCache.set(slug, stats);
+      } catch {
+        box.classList.add('oculto');
+        return;
+      }
+    }
+    $('resumenLinea1').textContent = `Tienes ${stats.productos} productos · ${stats.fotos} fotos`;
+    $('resumenLinea2').textContent = `Tu tienda pesa ${stats.total_mb} MB (BD + fotos)`;
+    box.classList.remove('oculto');
+  }
+
   async function cargarBootstrap(slugOverride = '') {
     const slugTarget = slugOverride || state.cliente?.slug || state.slugRuta || '';
     const q = slugTarget ? `?slug=${encodeURIComponent(slugTarget)}` : '';
@@ -247,9 +281,11 @@
     state.productos = data.productos || [];
     state.papelera = data.papelera || [];
 
-    aplicarBrandingApp(state.cliente);
+    if (state.seccion === 'super') aplicarTemaSuperAdmin();
+    else aplicarBrandingApp(state.cliente);
+
     actualizarUIDrawer();
-    renderChipsCategorias();
+    renderSelectCategorias();
     renderCatalogo();
     renderPapelera();
     cargarFormConfig();
@@ -258,7 +294,7 @@
 
   function actualizarUIDrawer() {
     const c = state.cliente;
-    $('drawerNombreTienda').textContent = c.nombre;
+    $('drawerNombreTienda').textContent = state.seccion === 'super' ? 'REVISTA Super Admin' : c.nombre;
     $('statHoy').textContent = String(state.visitas.hoy || 0);
     $('statMes').textContent = String(state.visitas.mes || 0);
     $('badgeCountCatalogo').textContent = String(state.productos.length);
@@ -301,12 +337,16 @@
     };
     $('appTitulo').textContent = titulos[sec] || 'Catálogo';
 
+    if (sec === 'super') aplicarTemaSuperAdmin();
+    else aplicarBrandingApp(state.cliente);
+    actualizarUIDrawer();
+
     const enCat = sec === 'catalogo';
     $('btnToggleBuscar').classList.toggle('oculto', !enCat);
     $('btnToggleSeleccion').classList.toggle('oculto', !enCat);
     if (!enCat && state.modoSeleccion) salirModoSeleccion();
 
-    document.querySelectorAll('.drawer-item, .tabbar-btn').forEach(b => {
+    document.querySelectorAll('.drawer-item').forEach(b => {
       b.classList.toggle('activo', b.dataset.seccion === sec);
     });
     cerrarDrawer();
@@ -314,44 +354,36 @@
     if (sec === 'super') cargarTiendasSuper();
   }
 
-  // --- Categorías y Lista de Productos (agrupada por Categoría 1) ---
-  function todasCategoriasDisponibles() {
+  // --- Categorías oficiales de la tienda (controladas solo por Super Admin) ---
+  function categoriasOficiales() {
     const mapa = new Map();
     for (const c of (state.cliente?.categorias_sugeridas || [])) {
-      const s = String(c || '').trim();
-      if (s && !mapa.has(normalizar(s))) mapa.set(normalizar(s), s);
-    }
-    for (const p of state.productos) {
-      for (const c of [p.categoria_1, p.categoria_2]) {
-        const s = String(c || '').trim();
-        if (s && !mapa.has(normalizar(s))) mapa.set(normalizar(s), s);
-      }
-    }
-    for (const c of state.categoriasExtra) {
       const s = String(c || '').trim();
       if (s && !mapa.has(normalizar(s))) mapa.set(normalizar(s), s);
     }
     return [...mapa.values()].sort((a, b) => a.localeCompare(b, 'es'));
   }
 
-  function renderChipsCategorias() {
-    const barra = $('barraCategorias');
-    barra.replaceChildren();
-    const crear = (txt, val) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'chip' + (state.filtroCategoria === val ? ' activo' : '');
-      b.textContent = txt;
-      b.addEventListener('click', () => {
-        state.filtroCategoria = val;
-        renderChipsCategorias();
-        renderCatalogo();
-      });
-      return b;
+  function renderSelectCategorias() {
+    const sel = $('selectFiltroCategoria');
+    sel.replaceChildren();
+
+    const opt = (val, txt) => {
+      const o = document.createElement('option');
+      o.value = val;
+      o.textContent = txt;
+      if (state.filtroCategoria === val) o.selected = true;
+      return o;
     };
-    barra.append(crear('Todos', ''));
+
     const promos = state.productos.filter(p => p.promocion && Number(p.precio_descuento) > 0).length;
-    barra.append(crear(`🔥 Promociones (${promos})`, PROMO_FILTER));
+    const sinCat = state.productos.filter(p => !p.categoria_1).length;
+
+    sel.append(opt('', `Todas las categorías (${state.productos.length})`));
+    sel.append(opt(PROMO_FILTER, `🔥 Promociones (${promos})`));
+    if (sinCat > 0) {
+      sel.append(opt(SIN_CAT_FILTER, `⚠️ Sin categoría (${sinCat})`));
+    }
 
     const usadas = new Map();
     for (const p of state.productos) {
@@ -361,7 +393,10 @@
       }
     }
     for (const cat of [...usadas.values()].sort((a, b) => a.localeCompare(b, 'es'))) {
-      barra.append(crear(cat, cat));
+      const cnt = state.productos.filter(p =>
+        normalizar(p.categoria_1) === normalizar(cat) || normalizar(p.categoria_2) === normalizar(cat)
+      ).length;
+      sel.append(opt(cat, `${cat} (${cnt})`));
     }
   }
 
@@ -373,6 +408,8 @@
     const filtrados = state.productos.filter(p => {
       if (state.filtroCategoria === PROMO_FILTER) {
         if (!(p.promocion && Number(p.precio_descuento) > 0)) return false;
+      } else if (state.filtroCategoria === SIN_CAT_FILTER) {
+        if (p.categoria_1) return false;
       } else if (state.filtroCategoria) {
         const fc = normalizar(state.filtroCategoria);
         if (normalizar(p.categoria_1) !== fc && normalizar(p.categoria_2) !== fc) return false;
@@ -389,10 +426,9 @@
       return;
     }
 
-    // Agrupar por Categoría 1 (igual que la vista de AppSheet)
     const grupos = new Map();
     for (const p of filtrados) {
-      const g = p.categoria_1 || 'Sin categoría';
+      const g = p.categoria_1 || '⚠️ Sin categoría';
       if (!grupos.has(g)) grupos.set(g, []);
       grupos.get(g).push(p);
     }
@@ -493,42 +529,29 @@
         const acciones = document.createElement('div');
         acciones.className = 'fila-acciones';
 
-        // 1. Ojito en silueta (visible / oculto)
         const btnOjo = document.createElement('button');
         btnOjo.type = 'button';
         btnOjo.className = 'btn-accion-silueta ' + (p.activo ? 'ojo-visible' : 'ojo-oculto');
         btnOjo.innerHTML = p.activo ? SVG_OJO_ABIERTO : SVG_OJO_TACHADO;
-        btnOjo.title = p.activo ? 'Visible en catálogo (tocar para ocultar)' : 'Oculto en catálogo (tocar para mostrar)';
-        btnOjo.addEventListener('click', e => {
-          e.stopPropagation();
-          toggleVisibilidad(p);
-        });
+        btnOjo.title = p.activo ? 'Visible en catálogo' : 'Oculto en catálogo';
+        btnOjo.addEventListener('click', e => { e.stopPropagation(); toggleVisibilidad(p); });
 
-        // 2. Basurero (enviar a Papelera 7 días)
         const btnBorrar = document.createElement('button');
         btnBorrar.type = 'button';
         btnBorrar.className = 'btn-accion-silueta btn-borrar';
         btnBorrar.innerHTML = SVG_BASURA;
         btnBorrar.title = 'Enviar a papelera (7 días)';
-        btnBorrar.addEventListener('click', e => {
-          e.stopPropagation();
-          enviarAPapelera(p);
-        });
+        btnBorrar.addEventListener('click', e => { e.stopPropagation(); enviarAPapelera(p); });
 
-        // 3. Lápiz (editar)
         const btnEditar = document.createElement('button');
         btnEditar.type = 'button';
         btnEditar.className = 'btn-accion-silueta';
         btnEditar.innerHTML = SVG_LAPIZ;
         btnEditar.title = 'Editar producto';
-        btnEditar.addEventListener('click', e => {
-          e.stopPropagation();
-          abrirModalProducto(p);
-        });
+        btnEditar.addEventListener('click', e => { e.stopPropagation(); abrirModalProducto(p); });
 
         acciones.append(btnOjo, btnBorrar, btnEditar);
         abajo.append(tags, acciones);
-
         cuerpo.append(arriba, abajo);
         fila.append(cuerpo);
         fila.addEventListener('click', () => {
@@ -566,14 +589,12 @@
     if (!confirm(`¿Enviar "${p.nombre}" a la Papelera? Podrás restaurarlo durante 7 días.`)) return;
     try {
       await api(`/api/admin/products/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      state.storageCache.delete(state.cliente.slug);
       toast('Movido a Papelera (se borra en 7 días)');
       await cargarBootstrap();
-    } catch (error) {
-      toast(error.message);
-    }
+    } catch (error) { toast(error.message); }
   }
 
-  // --- Selección múltiple ---
   function salirModoSeleccion() {
     state.modoSeleccion = false;
     state.seleccionados.clear();
@@ -582,7 +603,7 @@
     renderCatalogo();
   }
 
-  // --- Papelera (7 días) ---
+  // --- Papelera ---
   function renderPapelera() {
     const cont = $('listaPapelera');
     cont.replaceChildren();
@@ -616,6 +637,7 @@
       btn.addEventListener('click', async () => {
         try {
           await api(`/api/admin/products/${encodeURIComponent(p.id)}/restore`, { method: 'POST' });
+          state.storageCache.delete(state.cliente.slug);
           toast('Producto restaurado al catálogo');
           await cargarBootstrap();
         } catch (err) { toast(err.message); }
@@ -626,7 +648,7 @@
     }
   }
 
-  // --- Modal Crear / Editar Producto ---
+  // --- Modal Producto (1 solo listado de categorías: mínimo 1, máximo 2, sin crear nuevas) ---
   function renderGridFotos() {
     const grid = $('gridFotos');
     grid.replaceChildren();
@@ -670,44 +692,42 @@
     }
   }
 
-  function renderPickersCategorias() {
-    const todas = todasCategoriasDisponibles();
-    const p1 = $('pickerCat1');
-    const p2 = $('pickerCat2');
-    p1.replaceChildren();
-    p2.replaceChildren();
-
-    for (const cat of todas) {
-      const b1 = document.createElement('button');
-      b1.type = 'button';
-      b1.className = 'cat-pill' + (normalizar(state.cat1) === normalizar(cat) ? ' seleccionada' : '');
-      b1.textContent = cat;
-      b1.addEventListener('click', () => {
-        state.cat1 = cat;
-        if (normalizar(state.cat2) === normalizar(cat)) state.cat2 = '';
-        renderPickersCategorias();
-      });
-      p1.append(b1);
-
-      const b2 = document.createElement('button');
-      b2.type = 'button';
-      const esCat1 = normalizar(state.cat1) === normalizar(cat);
-      b2.className = 'cat-pill' + (normalizar(state.cat2) === normalizar(cat) ? ' seleccionada' : '');
-      b2.disabled = esCat1;
-      b2.textContent = cat;
-      b2.addEventListener('click', () => {
-        state.cat2 = normalizar(state.cat2) === normalizar(cat) ? '' : cat;
-        renderPickersCategorias();
-      });
-      p2.append(b2);
+  function renderPickerCategoriasUnico() {
+    const picker = $('pickerCategorias');
+    picker.replaceChildren();
+    const mapa = new Map();
+    for (const c of categoriasOficiales()) mapa.set(normalizar(c), c);
+    for (const c of state.catsSeleccionadas) {
+      if (c && !mapa.has(normalizar(c))) mapa.set(normalizar(c), c);
     }
-    $('btnQuitarCat2').classList.toggle('oculto', !state.cat2);
+    const lista = [...mapa.values()].sort((a, b) => a.localeCompare(b, 'es'));
+
+    for (const cat of lista) {
+      const idx = state.catsSeleccionadas.findIndex(x => normalizar(x) === normalizar(cat));
+      const seleccionada = idx >= 0;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cat-pill' + (seleccionada ? ' seleccionada' : '');
+      btn.textContent = cat;
+      btn.addEventListener('click', () => {
+        if (seleccionada) {
+          state.catsSeleccionadas.splice(idx, 1);
+        } else {
+          if (state.catsSeleccionadas.length >= 2) {
+            toast('Máximo 2 categorías por prenda');
+            return;
+          }
+          state.catsSeleccionadas.push(cat);
+        }
+        renderPickerCategoriasUnico();
+      });
+      picker.append(btn);
+    }
   }
 
   function abrirModalProducto(p) {
     state.editando = p || null;
-    state.cat1 = p?.categoria_1 || '';
-    state.cat2 = p?.categoria_2 || '';
+    state.catsSeleccionadas = [p?.categoria_1, p?.categoria_2].filter(Boolean);
     $('modalTitulo').textContent = p ? 'Editar producto' : 'Nuevo producto';
     $('prodId').value = p?.id || '';
     $('prodNombre').value = p?.nombre || '';
@@ -728,7 +748,7 @@
 
     $('formError').classList.add('oculto');
     renderGridFotos();
-    renderPickersCategorias();
+    renderPickerCategoriasUnico();
     $('modalProducto').classList.remove('oculto');
     document.body.style.overflow = 'hidden';
   }
@@ -780,8 +800,8 @@
       $('prodNombre').focus();
       return;
     }
-    if (!state.cat1) {
-      errEl.textContent = 'Debés elegir la Categoría 1 antes de guardar.';
+    if (state.catsSeleccionadas.length < 1) {
+      errEl.textContent = 'Debés elegir al menos 1 categoría antes de guardar.';
       errEl.classList.remove('oculto');
       return;
     }
@@ -789,8 +809,9 @@
     const promocion = $('prodPromocion').checked;
     const descuentoRaw = $('prodDescuento').value.trim();
     if (promocion && !(Number(descuentoRaw) > 0)) {
-      errEl.textContent = 'Indicá el precio de oferta para la promoción.';
+      errEl.textContent = 'Ingresá el precio con descuento para poder guardar.';
       errEl.classList.remove('oculto');
+      $('prodDescuento').focus();
       return;
     }
 
@@ -798,8 +819,8 @@
       slug: state.cliente.slug,
       nombre,
       codigo: $('prodCodigo').value.trim(),
-      categoria_1: state.cat1,
-      categoria_2: state.cat2,
+      categoria_1: state.catsSeleccionadas[0] || '',
+      categoria_2: state.catsSeleccionadas[1] || '',
       precio: $('prodPrecio').value.trim(),
       promocion,
       precio_descuento: promocion ? descuentoRaw : '',
@@ -825,6 +846,7 @@
           body: JSON.stringify(payload)
         });
       }
+      state.storageCache.delete(state.cliente.slug);
       cerrarModalProducto();
       toast(state.editando ? 'Producto actualizado' : 'Producto agregado');
       await cargarBootstrap();
@@ -870,12 +892,29 @@
       aplicarBrandingApp(state.cliente);
       cargarFormConfig();
       toast('Imagen de marca actualizada');
-    } catch (err) {
-      toast(err.message);
-    }
+    } catch (err) { toast(err.message); }
   }
 
   // --- Super Admin ---
+  async function descargarBackup(slug = '') {
+    try {
+      const q = slug ? `?slug=${encodeURIComponent(slug)}` : '';
+      const resp = await fetch(`${API_BASE}/api/super/backup${q}`, {
+        headers: { Authorization: `Bearer ${state.token}` }
+      });
+      if (!resp.ok) throw new Error('No se pudo descargar el respaldo.');
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dia = new Date().toISOString().slice(0, 10);
+      a.download = slug ? `revista-${slug}-${dia}.json` : `revista-respaldo-global-${dia}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Base de datos descargada');
+    } catch (err) { toast(err.message); }
+  }
+
   async function cargarTiendasSuper() {
     const cont = $('listaTiendasSuper');
     cont.innerHTML = '<div class="estado-vacio"><div class="spinner" style="margin:0 auto"></div></div>';
@@ -893,13 +932,15 @@
           <div class="tienda-super-top">
             <div>
               <strong>${t.nombre}</strong>
-              <span class="etiqueta-suave">/${t.slug} · ${t.activo ? 'Activa' : 'Inactiva'}</span>
+              <span class="etiqueta-suave">/${t.slug} · ${t.activo ? 'Activa' : 'Pausada'}</span>
             </div>
             <span style="width:22px;height:22px;border-radius:50%;background:${t.color_hex};border:1px solid #ddd"></span>
           </div>
           <div class="tienda-super-meta">
             <span>📦 ${t.total_productos} productos</span>
-            <span>👁 ${t.visitas_mes} visitas este mes</span>
+            <span>🖼️ ${t.total_fotos ?? 0} fotos</span>
+            <span>💾 ${t.peso_mb ?? 0} MB</span>
+            <span>👁 ${t.visitas_mes} visitas/mes</span>
           </div>
           <div class="tienda-credenciales">
             <div class="cred-fila"><span>WhatsApp login:</span><span class="cred-valor">${wppLogin}</span></div>
@@ -922,24 +963,42 @@
         const bEditar = document.createElement('button');
         bEditar.type = 'button';
         bEditar.className = 'btn-secundario btn-compacto';
-        bEditar.textContent = 'Editar acceso';
+        bEditar.textContent = 'Editar / Categorías';
         bEditar.addEventListener('click', () => abrirModalTienda(t));
 
-        const bLink = document.createElement('button');
-        bLink.type = 'button';
-        bLink.className = 'btn-secundario btn-compacto';
-        bLink.textContent = 'Copiar /admin';
-        bLink.addEventListener('click', () => {
-          navigator.clipboard?.writeText(`${location.origin}/admin/${t.slug}`);
-          toast(`Copiado: /admin/${t.slug}`);
-        });
+        const bBackup = document.createElement('button');
+        bBackup.type = 'button';
+        bBackup.className = 'btn-secundario btn-compacto';
+        bBackup.textContent = 'Descargar BD (.json)';
+        bBackup.addEventListener('click', () => descargarBackup(t.slug));
 
-        btns.append(bGestionar, bEditar, bLink);
+        btns.append(bGestionar, bEditar, bBackup);
         card.append(btns);
         cont.append(card);
       }
     } catch (err) {
       cont.innerHTML = `<p class="alerta-error">${err.message}</p>`;
+    }
+  }
+
+  function renderSuperCatsChips() {
+    const cont = $('superCatsChips');
+    cont.replaceChildren();
+    for (let i = 0; i < state.superModalCats.length; i++) {
+      const cat = state.superModalCats[i];
+      const chip = document.createElement('span');
+      chip.className = 'super-cat-chip';
+      chip.append(document.createTextNode(cat));
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.textContent = '×';
+      x.title = 'Quitar categoría';
+      x.addEventListener('click', () => {
+        state.superModalCats.splice(i, 1);
+        renderSuperCatsChips();
+      });
+      chip.append(x);
+      cont.append(chip);
     }
   }
 
@@ -954,12 +1013,19 @@
     $('tiendaColor').value = /^#[a-f\d]{6}$/i.test(t?.color_hex || '') ? t.color_hex : '#77b6d4';
     $('tiendaActiva').checked = t ? Boolean(t.activo) : true;
     $('campoTiendaActiva').classList.toggle('oculto', !t);
+    state.superModalCats = Array.isArray(t?.categorias_sugeridas) && t.categorias_sugeridas.length
+      ? [...t.categorias_sugeridas] : ['General'];
+    renderSuperCatsChips();
+    $('inputSuperNuevaCat').value = '';
     $('tiendaError').classList.add('oculto');
     $('modalTienda').classList.remove('oculto');
   }
 
   // --- Drawer ---
-  function abrirDrawer() { $('drawerOverlay').classList.remove('oculto'); }
+  function abrirDrawer() {
+    $('drawerOverlay').classList.remove('oculto');
+    cargarResumenStorageDrawer();
+  }
   function cerrarDrawer() { $('drawerOverlay').classList.add('oculto'); }
 
   function cerrarSesion() {
@@ -996,6 +1062,8 @@
       try { localStorage.setItem(SESSION_KEY, res.token); } catch {}
       await cargarBootstrap(res.user.slug || state.slugRuta);
       mostrarVista('vistaApp');
+      if (res.user.role === 'superadmin') cambiarSeccion('super');
+      else cambiarSeccion('catalogo');
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('oculto');
@@ -1005,7 +1073,6 @@
     }
   });
 
-  // ¿Olvidaste tu contraseña?
   $('btnAbrirOlvide').addEventListener('click', () => {
     $('olvideWhatsapp').value = $('loginWhatsapp').value.trim();
     $('olvideNoEncontrado').classList.add('oculto');
@@ -1033,12 +1100,8 @@
         $('btnContactanosWpp').href = `https://wa.me/${soporte}`;
         $('olvideNoEncontrado').classList.remove('oculto');
       }
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Continuar';
-    }
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; btn.textContent = 'Continuar'; }
   });
 
   $('btnMenu').addEventListener('click', abrirDrawer);
@@ -1048,23 +1111,24 @@
 
   $('drawerSelectorTienda').addEventListener('change', async e => {
     await cargarBootstrap(e.target.value);
-    cerrarDrawer();
+    cambiarSeccion('catalogo');
   });
 
   $('btnCopiarEnlaceDrawer').addEventListener('click', async () => {
     const url = `${location.origin}/${encodeURIComponent(state.cliente.slug)}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      toast('Enlace del catálogo copiado');
-    } catch {
-      toast(url);
-    }
+    try { await navigator.clipboard.writeText(url); toast('Enlace del catálogo copiado'); }
+    catch { toast(url); }
   });
 
-  document.querySelectorAll('.drawer-item, .tabbar-btn').forEach(btn => {
+  document.querySelectorAll('.drawer-item').forEach(btn => {
     btn.addEventListener('click', () => {
       if (btn.dataset.seccion) cambiarSeccion(btn.dataset.seccion);
     });
+  });
+
+  $('selectFiltroCategoria').addEventListener('change', e => {
+    state.filtroCategoria = e.target.value;
+    renderCatalogo();
   });
 
   $('btnToggleBuscar').addEventListener('click', () => {
@@ -1103,6 +1167,7 @@
     if (!confirm(`¿Enviar ${ids.length} producto(s) a la Papelera (7 días)?`)) return;
     try {
       await Promise.all(ids.map(id => api(`/api/admin/products/${encodeURIComponent(id)}`, { method: 'DELETE' })));
+      state.storageCache.delete(state.cliente.slug);
       salirModoSeleccion();
       toast(`${ids.length} producto(s) enviados a Papelera`);
       await cargarBootstrap();
@@ -1110,7 +1175,12 @@
   });
 
   $('btnRefrescar').addEventListener('click', () => {
-    cargarBootstrap().then(() => toast('Catálogo actualizado')).catch(e => toast(e.message));
+    state.storageCache.clear();
+    if (state.seccion === 'super') {
+      cargarTiendasSuper().then(() => toast('Tiendas actualizadas'));
+    } else {
+      cargarBootstrap().then(() => toast('Catálogo actualizado')).catch(e => toast(e.message));
+    }
   });
 
   $('btnNuevoProducto').addEventListener('click', () => abrirModalProducto(null));
@@ -1118,16 +1188,6 @@
   $('btnCancelarModal').addEventListener('click', cerrarModalProducto);
   $('inputFotoArchivo').addEventListener('change', manejarFotoProducto);
   $('formProducto').addEventListener('submit', guardarProducto);
-  $('btnQuitarCat2').addEventListener('click', () => { state.cat2 = ''; renderPickersCategorias(); });
-  $('btnAgregarCategoria').addEventListener('click', () => {
-    const val = $('inputNuevaCategoria').value.trim();
-    if (!val) return;
-    state.categoriasExtra.add(val);
-    if (!state.cat1) state.cat1 = val;
-    else if (!state.cat2 && normalizar(state.cat1) !== normalizar(val)) state.cat2 = val;
-    $('inputNuevaCategoria').value = '';
-    renderPickersCategorias();
-  });
   $('prodPromocion').addEventListener('change', e => {
     $('campoDescuento').classList.toggle('oculto', !e.target.checked);
     if (e.target.checked) $('prodDescuento').focus();
@@ -1163,17 +1223,22 @@
       state.cliente = upd.cliente;
       aplicarBrandingApp(state.cliente);
       toast('Configuración guardada');
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Guardar configuración';
-    }
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; btn.textContent = 'Guardar configuración'; }
   });
 
   // Super Admin eventos
   $('btnNuevaTienda').addEventListener('click', () => abrirModalTienda(null));
   $('btnCerrarModalTienda').addEventListener('click', () => $('modalTienda').classList.add('oculto'));
+  $('btnSuperAddCat').addEventListener('click', () => {
+    const v = $('inputSuperNuevaCat').value.trim();
+    if (!v) return;
+    if (!state.superModalCats.some(c => normalizar(c) === normalizar(v))) {
+      state.superModalCats.push(v);
+      renderSuperCatsChips();
+    }
+    $('inputSuperNuevaCat').value = '';
+  });
   $('formTienda').addEventListener('submit', async e => {
     e.preventDefault();
     const errEl = $('tiendaError');
@@ -1188,6 +1253,7 @@
             login_whatsapp: $('tiendaWpp').value.trim(),
             password: $('tiendaPass').value.trim(),
             color_hex: $('tiendaColor').value,
+            categorias_sugeridas: state.superModalCats,
             activo: $('tiendaActiva').checked
           })
         });
@@ -1199,7 +1265,8 @@
             slug: $('tiendaSlug').value.trim(),
             whatsapp: $('tiendaWpp').value.trim(),
             password: $('tiendaPass').value.trim(),
-            color_hex: $('tiendaColor').value
+            color_hex: $('tiendaColor').value,
+            categorias_sugeridas: state.superModalCats
           })
         });
       }
@@ -1212,28 +1279,12 @@
     }
   });
 
-  $('btnDescargarRespaldo').addEventListener('click', async () => {
-    try {
-      const resp = await fetch(`${API_BASE}/api/super/backup`, {
-        headers: { Authorization: `Bearer ${state.token}` }
-      });
-      if (!resp.ok) throw new Error('No se pudo descargar el respaldo.');
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `revista-respaldo-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast('Respaldo descargado');
-    } catch (err) { toast(err.message); }
-  });
+  $('btnDescargarRespaldo').addEventListener('click', () => descargarBackup(''));
 
   // --- Inicio ---
   async function init() {
     state.slugRuta = leerSlugDeRuta();
 
-    // 1. Si entró a /admin/<slug>, pintar splash + logo + nombre + manifest al instante
     if (state.slugRuta) {
       try {
         const resp = await fetch(`${API_BASE}/api/brand?slug=${encodeURIComponent(state.slugRuta)}`);
@@ -1245,12 +1296,16 @@
       } catch {}
     }
 
-    // 2. Comprobar sesión guardada
     try { state.token = localStorage.getItem(SESSION_KEY) || ''; } catch {}
     if (state.token) {
       try {
         await cargarBootstrap(state.slugRuta);
         mostrarVista('vistaApp');
+        if (state.user?.role === 'superadmin' && !state.slugRuta) {
+          cambiarSeccion('super');
+        } else {
+          cambiarSeccion('catalogo');
+        }
         return;
       } catch {}
     }

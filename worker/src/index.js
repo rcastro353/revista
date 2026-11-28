@@ -747,6 +747,48 @@ async function handleUpdateSettings(user, request, env) {
   return jsonResp({ ok: true, cliente: mapClientAdmin(actualizada, r2Base) }, 200, request, env);
 }
 
+// --- Almacenamiento por tienda (fotos en R2 + datos en D1) ---
+async function calcularAlmacenamientoTienda(env, clientId, slug) {
+  let fotosCount = 0;
+  let bytesFotos = 0;
+  let cursor = undefined;
+  const prefix = `${slug}/`;
+  do {
+    const listado = await env.FOTOS.list({ prefix, cursor, limit: 1000 });
+    for (const obj of (listado.objects || [])) {
+      fotosCount++;
+      bytesFotos += Number(obj.size || 0);
+    }
+    cursor = listado.truncated ? listado.cursor : undefined;
+  } while (cursor);
+
+  const prodsRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n,
+            COALESCE(SUM(LENGTH(nombre) + LENGTH(codigo) + LENGTH(categorias) + LENGTH(tallas) + LENGTH(colores) + LENGTH(descripcion) + LENGTH(fotos) + 120), 0) AS bytes_db
+     FROM products WHERE client_id = ? AND deleted_at IS NULL`
+  ).bind(clientId).first();
+
+  const totalProductos = Number(prodsRow?.n || 0);
+  const bytesDb = Number(prodsRow?.bytes_db || 0) + 1024;
+  const totalBytes = bytesFotos + bytesDb;
+  return {
+    productos: totalProductos,
+    fotos: fotosCount,
+    bytes_fotos: bytesFotos,
+    bytes_db: bytesDb,
+    total_bytes: totalBytes,
+    total_mb: Number((totalBytes / (1024 * 1024)).toFixed(2))
+  };
+}
+
+async function handleAdminStorage(user, url, request, env) {
+  const slugParam = url.searchParams.get('slug') || '';
+  const tienda = await resolverTiendaPermitida(user, slugParam, env);
+  if (!tienda) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
+  const stats = await calcularAlmacenamientoTienda(env, tienda.id, tienda.slug);
+  return jsonResp(stats, 200, request, env);
+}
+
 // --- Super Admin ---
 async function handleSuperListClients(request, env) {
   const mesPrefix = fechaNicaraguaISO().slice(0, 7) + '%';
@@ -769,11 +811,16 @@ async function handleSuperListClients(request, env) {
   }
 
   const r2Base = env.R2_PUBLIC_URL || '';
-  const tiendas = (results || []).map(c => ({
-    ...mapClientAdmin(c, r2Base),
-    total_productos: Number(c.total_productos || 0),
-    visitas_mes: Number(c.visitas_mes || 0),
-    acceso: userByClient.get(c.id) || null
+  const tiendas = await Promise.all((results || []).map(async c => {
+    const storage = await calcularAlmacenamientoTienda(env, c.id, c.slug).catch(() => ({ fotos: 0, total_mb: 0 }));
+    return {
+      ...mapClientAdmin(c, r2Base),
+      total_productos: Number(c.total_productos || 0),
+      total_fotos: storage.fotos,
+      peso_mb: storage.total_mb,
+      visitas_mes: Number(c.visitas_mes || 0),
+      acceso: userByClient.get(c.id) || null
+    };
   }));
   return jsonResp({ tiendas }, 200, request, env);
 }
@@ -785,6 +832,9 @@ async function handleSuperCreateClient(request, env) {
   const wpp = normalizarWhatsApp(body.whatsapp);
   const password = String(body.password || '').trim();
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : '#77b6d4';
+  const cats = Array.isArray(body.categorias_sugeridas) && body.categorias_sugeridas.length
+    ? body.categorias_sugeridas.map(x => String(x || '').trim()).filter(Boolean)
+    : ['General'];
 
   if (!nombre || !slug) return jsonResp({ error: 'Nombre y enlace (slug) son obligatorios.' }, 400, request, env);
   if (!wpp) return jsonResp({ error: 'Ingresá un número de WhatsApp válido.' }, 400, request, env);
@@ -798,7 +848,7 @@ async function handleSuperCreateClient(request, env) {
     await env.DB.prepare(
       `INSERT INTO clients (id, slug, nombre, activo, color_hex, whatsapp, categorias_sugeridas)
        VALUES (?, ?, ?, 1, ?, ?, ?)`
-    ).bind(clientId, slug, nombre, color, wpp, JSON.stringify(['General'])).run();
+    ).bind(clientId, slug, nombre, color, wpp, JSON.stringify(cats)).run();
 
     await env.DB.prepare(
       `INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo)
@@ -819,10 +869,13 @@ async function handleSuperUpdateClient(clientId, request, env) {
   const nombre = String(body.nombre ?? c.nombre).trim();
   const activo = body.activo === undefined ? c.activo : (body.activo ? 1 : 0);
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : c.color_hex;
+  const cats = Array.isArray(body.categorias_sugeridas)
+    ? JSON.stringify(body.categorias_sugeridas.map(x => String(x || '').trim()).filter(Boolean))
+    : c.categorias_sugeridas;
 
   await env.DB.prepare(
-    "UPDATE clients SET nombre = ?, activo = ?, color_hex = ?, updated_at = datetime('now') WHERE id = ?"
-  ).bind(nombre, activo, color, clientId).run();
+    "UPDATE clients SET nombre = ?, activo = ?, color_hex = ?, categorias_sugeridas = ?, updated_at = datetime('now') WHERE id = ?"
+  ).bind(nombre, activo, color, cats, clientId).run();
 
   if (body.login_whatsapp !== undefined || body.password) {
     const existingUser = await env.DB.prepare(
@@ -847,7 +900,19 @@ async function handleSuperUpdateClient(clientId, request, env) {
   return jsonResp({ ok: true }, 200, request, env);
 }
 
-async function generarRespaldoJSON(env) {
+async function generarRespaldoTiendaJSON(env, clientRow) {
+  const r2Base = env.R2_PUBLIC_URL || '';
+  const { results: prods } = await env.DB.prepare(
+    'SELECT * FROM products WHERE client_id = ? ORDER BY orden ASC'
+  ).bind(clientRow.id).all();
+  return JSON.stringify({
+    fecha: new Date().toISOString(),
+    tienda: mapClientAdmin(clientRow, r2Base),
+    productos: (prods || []).map(p => mapProductAdmin(p, r2Base))
+  }, null, 2);
+}
+
+async function generarRespaldoGlobalJSON(env) {
   const [clients, users, products, visits] = await Promise.all([
     env.DB.prepare('SELECT * FROM clients').all(),
     env.DB.prepare('SELECT id, whatsapp, role, client_id, activo, created_at FROM users').all(),
@@ -863,37 +928,54 @@ async function generarRespaldoJSON(env) {
   }, null, 2);
 }
 
-async function handleSuperBackup(request, env) {
-  const contenido = await generarRespaldoJSON(env);
+async function handleSuperBackup(url, request, env) {
+  const slug = normalizar(url.searchParams.get('slug') || '');
   const dia = fechaNicaraguaISO();
+  let contenido = '';
+  let filename = `revista-respaldo-global-${dia}.json`;
+
+  if (slug) {
+    const tienda = await env.DB.prepare('SELECT * FROM clients WHERE lower(slug) = ? LIMIT 1').bind(slug).first();
+    if (!tienda) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
+    contenido = await generarRespaldoTiendaJSON(env, tienda);
+    filename = `revista-${tienda.slug}-${dia}.json`;
+  } else {
+    contenido = await generarRespaldoGlobalJSON(env);
+  }
+
   return new Response(contenido, {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Content-Disposition': `attachment; filename="revista-respaldo-${dia}.json"`,
+      'Content-Disposition': `attachment; filename="${filename}"`,
       'Cache-Control': 'no-store',
       ...corsHeaders(request, env)
     }
   });
 }
 
-// --- Cron diario: Respaldo en R2 + Limpieza Papelera (7 días) + Limpieza Visitas (90 días) ---
+// --- Cron diario: Limpieza Papelera (7d) + Visitas (90d) + Respaldo quincenal (días 1 y 15, máx. 3 por tienda) ---
 async function ejecutarMantenimientoDiario(env) {
   const dia = fechaNicaraguaISO();
 
-  // 1. Respaldo diario en R2 (_backups/YYYY-MM-DD.json)
-  try {
-    const backup = await generarRespaldoJSON(env);
-    await env.FOTOS.put(`_backups/${dia}.json`, backup, {
-      httpMetadata: { contentType: 'application/json; charset=utf-8' }
-    });
-    // Mantener solo los últimos 30 respaldos
-    const listado = await env.FOTOS.list({ prefix: '_backups/' });
-    const objetos = (listado.objects || []).sort((a, b) => b.key.localeCompare(a.key));
-    for (const viejo of objetos.slice(30)) {
-      await env.FOTOS.delete(viejo.key).catch(() => {});
-    }
-  } catch (e) { console.error('Cron backup error:', String(e)); }
+  // 1. Respaldo quincenal ordenado por tienda (solo días 1 y 15 de cada mes, máx. 3 archivos por tienda)
+  if (dia.endsWith('-01') || dia.endsWith('-15')) {
+    try {
+      const { results: tiendas } = await env.DB.prepare('SELECT * FROM clients').all();
+      for (const t of (tiendas || [])) {
+        const backup = await generarRespaldoTiendaJSON(env, t);
+        const prefix = `_backups/${t.slug}/`;
+        await env.FOTOS.put(`${prefix}${dia}.json`, backup, {
+          httpMetadata: { contentType: 'application/json; charset=utf-8' }
+        });
+        const listado = await env.FOTOS.list({ prefix });
+        const objetos = (listado.objects || []).sort((a, b) => b.key.localeCompare(a.key));
+        for (const viejo of objetos.slice(3)) {
+          await env.FOTOS.delete(viejo.key).catch(() => {});
+        }
+      }
+    } catch (e) { console.error('Cron backup error:', String(e)); }
+  }
 
   // 2. Eliminar definitivamente productos en Papelera > 7 días y sus fotos en R2
   try {
@@ -960,6 +1042,7 @@ export default {
         if (!user) return jsonResp({ error: 'Sesión expirada. Volvé a iniciar sesión.' }, 401, request, env);
 
         if (path === '/api/admin/bootstrap' && method === 'GET') return await handleBootstrap(user, url, request, env);
+        if (path === '/api/admin/storage' && method === 'GET') return await handleAdminStorage(user, url, request, env);
         if (path === '/api/admin/products' && method === 'POST') return await handleCreateProduct(user, request, env);
         if (path === '/api/admin/upload' && method === 'POST') return await handleUpload(user, request, env);
         if (path === '/api/admin/settings' && method === 'PATCH') return await handleUpdateSettings(user, request, env);
@@ -983,7 +1066,7 @@ export default {
           }
           if (path === '/api/super/clients' && method === 'GET') return await handleSuperListClients(request, env);
           if (path === '/api/super/clients' && method === 'POST') return await handleSuperCreateClient(request, env);
-          if (path === '/api/super/backup' && method === 'GET') return await handleSuperBackup(request, env);
+          if (path === '/api/super/backup' && method === 'GET') return await handleSuperBackup(url, request, env);
           const matchClient = path.match(/^\/api\/super\/clients\/([^/]+)$/);
           if (matchClient && method === 'PATCH') {
             return await handleSuperUpdateClient(decodeURIComponent(matchClient[1]), request, env);

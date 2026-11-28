@@ -12,11 +12,11 @@
   <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
   <link id="faviconLink" rel="icon" type="image/svg+xml" href="/admin/icon.svg">
   <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon.svg">
-  <link rel="stylesheet" href="/admin/admin.css?v=20261127-01">
-  <script src="/admin/admin.js?v=20261127-01" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261127-02">
+  <script src="/admin/admin.js?v=20261127-02" defer></script>
 </head>
 <body>
-  <!-- Banner sin internet (solo con internet) -->
+  <!-- Banner sin internet -->
   <div id="bannerOffline" class="banner-offline oculto" role="alert">
     Sin conexión a internet. Reconectá para ver y guardar cambios.
   </div>
@@ -84,7 +84,7 @@
 
   <!-- Aplicación principal -->
   <div id="vistaApp" class="app-shell oculto">
-    <!-- Barra superior estilo AppSheet / Focuz -->
+    <!-- Barra superior -->
     <header class="topbar">
       <div class="topbar-izq">
         <button id="btnMenu" type="button" class="btn-icono-limpio" aria-label="Abrir menú">
@@ -119,7 +119,7 @@
     <div id="drawerOverlay" class="drawer-overlay oculto">
       <aside class="drawer" aria-label="Menú lateral">
         <div class="drawer-head">
-          <img id="drawerLogo" class="drawer-logo oculto" alt="" width="48" height="48">
+          <img id="drawerLogo" class="drawer-logo oculto" alt="" width="46" height="46">
           <div class="drawer-head-info">
             <strong id="drawerNombreTienda">Mi Tienda</strong>
             <span id="drawerEstadoOnline" class="estado-pill cargando">● Verificando…</span>
@@ -136,7 +136,7 @@
         </div>
 
         <!-- Visitas hoy y mes -->
-        <div class="drawer-stats">
+        <div id="drawerStatsWrap" class="drawer-stats">
           <div class="stat-box">
             <span class="stat-label">Visitas hoy</span>
             <strong id="statHoy" class="stat-num">0</strong>
@@ -148,7 +148,7 @@
         </div>
 
         <!-- Enlace rápido del catálogo + copiar al portapapeles -->
-        <div class="drawer-link-row">
+        <div id="drawerLinkWrap" class="drawer-link-row">
           <a id="drawerAbrirWeb" class="drawer-link-url" href="/" target="_blank" rel="noopener noreferrer">Abrir catálogo ↗</a>
           <button id="btnCopiarEnlaceDrawer" type="button" class="btn-copiar-icono" title="Copiar enlace del catálogo" aria-label="Copiar enlace del catálogo">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -156,6 +156,10 @@
         </div>
 
         <nav class="drawer-nav">
+          <button id="btnNavSuper" type="button" class="drawer-item oculto" data-seccion="super">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5 2 7L12 16l-6.5 4.5 2-7L2 9h7z"/></svg>
+            <span>Super Admin</span>
+          </button>
           <button type="button" class="drawer-item activo" data-seccion="catalogo">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
             <span>Catálogo</span>
@@ -170,11 +174,13 @@
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
             <span>Configuración</span>
           </button>
-          <button id="btnNavSuper" type="button" class="drawer-item oculto" data-seccion="super">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5 2 7L12 16l-6.5 4.5 2-7L2 9h7z"/></svg>
-            <span>Super Admin</span>
-          </button>
         </nav>
+
+        <!-- Resumen minimalista de almacenamiento de la tienda -->
+        <div id="drawerResumenTienda" class="drawer-resumen-storage oculto">
+          <div id="resumenLinea1" class="resumen-linea-1"></div>
+          <div id="resumenLinea2" class="resumen-linea-2"></div>
+        </div>
 
         <div class="drawer-footer">
           <span id="drawerWppUsuario" class="etiqueta-suave"></span>
@@ -193,7 +199,10 @@
         </div>
       </div>
 
-      <div id="barraCategorias" class="chips-categorias" role="tablist" aria-label="Filtrar por categoría"></div>
+      <!-- Lista seleccionable de categorías (PC, móvil y tablet) -->
+      <div class="filtro-cat-wrap">
+        <select id="selectFiltroCategoria" class="select-filtro-cat" aria-label="Filtrar por categoría"></select>
+      </div>
 
       <div id="listaProductos" class="lista-productos" aria-live="polite"></div>
 
@@ -260,25 +269,13 @@
         <div class="super-header-row">
           <h2>Todas las tiendas</h2>
           <div class="super-actions">
-            <button id="btnDescargarRespaldo" type="button" class="btn-secundario btn-compacto">Respaldo JSON</button>
+            <button id="btnDescargarRespaldo" type="button" class="btn-secundario btn-compacto">Respaldo global</button>
             <button id="btnNuevaTienda" type="button" class="btn-primario btn-compacto">+ Nueva tienda</button>
           </div>
         </div>
         <div id="listaTiendasSuper" class="lista-tiendas-super"></div>
       </div>
     </main>
-
-    <!-- Barra inferior limpia -->
-    <nav class="tabbar" aria-label="Navegación principal">
-      <button type="button" class="tabbar-btn activo" data-seccion="catalogo">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        <span>Catálogo</span>
-      </button>
-      <button type="button" class="tabbar-btn" data-seccion="config">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
-        <span>Config</span>
-      </button>
-    </nav>
   </div>
 
   <!-- Modal Crear / Editar Producto -->
@@ -306,50 +303,36 @@
           <input id="prodNombre" type="text" required placeholder="Ej: BLUSA SOHO" autocomplete="off">
         </label>
 
-        <div class="fila-dos">
-          <label class="campo">
-            <span>Precio (C$)</span>
-            <input id="prodPrecio" type="number" inputmode="decimal" step="any" min="0" placeholder="350">
-          </label>
-          <label class="campo">
-            <span>Código</span>
-            <input id="prodCodigo" type="text" placeholder="Ej: 7483" autocomplete="off">
-          </label>
-        </div>
+        <label class="campo">
+          <span>Código</span>
+          <input id="prodCodigo" type="text" placeholder="Ej: 7483" autocomplete="off">
+        </label>
 
-        <!-- Categoría 1 (obligatoria) y Categoría 2 (opcional) -->
-        <div class="bloque-campo">
-          <div class="bloque-cabecera">
-            <span class="label-titulo">Categoría 1 * (obligatoria)</span>
-          </div>
-          <div id="pickerCat1" class="picker-categorias"></div>
-        </div>
+        <label class="campo">
+          <span>Precio (C$)</span>
+          <input id="prodPrecio" type="number" inputmode="decimal" step="any" min="0" placeholder="350">
+        </label>
 
-        <div class="bloque-campo">
-          <div class="bloque-cabecera">
-            <span class="label-titulo">Categoría 2 (opcional)</span>
-            <button id="btnQuitarCat2" type="button" class="btn-link-mini oculto">Quitar 2da</button>
-          </div>
-          <div id="pickerCat2" class="picker-categorias"></div>
-          <div class="nueva-cat-row">
-            <input id="inputNuevaCategoria" type="text" placeholder="Crear categoría nueva…" autocomplete="off">
-            <button id="btnAgregarCategoria" type="button" class="btn-secundario btn-compacto">+ Añadir</button>
-          </div>
-        </div>
-
-        <div class="bloque-promo">
+        <!-- Descuento discreto debajo de Precio -->
+        <div class="bloque-promo-sutil">
           <label class="switch-fila">
-            <div>
-              <span class="label-titulo">🔥 En promoción</span>
-              <span class="texto-ayuda">Muestra precio tachado y aparece en Promociones</span>
-            </div>
+            <span class="promo-label">🔥 ¿Tiene un descuento?</span>
             <input id="prodPromocion" type="checkbox" class="switch-input">
             <span class="switch-visual" aria-hidden="true"></span>
           </label>
           <label id="campoDescuento" class="campo oculto">
-            <span>Precio de oferta (C$)</span>
+            <span>Precio con descuento (C$) *</span>
             <input id="prodDescuento" type="number" inputmode="decimal" step="any" min="0" placeholder="200">
           </label>
+        </div>
+
+        <!-- Un solo listado de categorías (elegir mínimo 1, máximo 2; sin crear nuevas) -->
+        <div class="bloque-campo">
+          <div class="bloque-cabecera">
+            <span class="label-titulo">Categoría *</span>
+            <span class="texto-ayuda">Elegí hasta 2</span>
+          </div>
+          <div id="pickerCategorias" class="picker-categorias"></div>
         </div>
 
         <details id="detallesOpcionales" class="acordeon">
@@ -382,7 +365,7 @@
     </div>
   </div>
 
-  <!-- Modal Super Admin: Crear / Editar Tienda -->
+  <!-- Modal Super Admin: Crear / Editar Tienda + Categorías permitidas -->
   <div id="modalTienda" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="tituloModalTienda">
     <div class="modal-dialogo">
       <div class="modal-dialogo-head">
@@ -411,6 +394,17 @@
           <span>Color de marca</span>
           <input id="tiendaColor" type="color" value="#77b6d4" class="color-swatch">
         </label>
+
+        <!-- Categorías oficiales de la tienda (solo editable por Super Admin) -->
+        <div class="bloque-campo">
+          <span class="label-titulo">Categorías permitidas</span>
+          <div id="superCatsChips" class="super-cats-chips"></div>
+          <div class="nueva-cat-row">
+            <input id="inputSuperNuevaCat" type="text" placeholder="Agregar categoría…" autocomplete="off">
+            <button id="btnSuperAddCat" type="button" class="btn-secundario btn-compacto">+ Añadir</button>
+          </div>
+        </div>
+
         <label class="switch-fila" id="campoTiendaActiva">
           <span class="label-titulo">Tienda activa</span>
           <input id="tiendaActiva" type="checkbox" class="switch-input" checked>
@@ -422,7 +416,7 @@
     </div>
   </div>
 
-  <!-- Toast oscuro estilo Focuz -->
+  <!-- Toast oscuro -->
   <div id="toast" class="toast oculto" role="status" aria-live="polite"></div>
 </body>
 </html>

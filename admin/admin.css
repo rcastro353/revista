@@ -185,7 +185,7 @@ button { cursor: pointer; }
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
 }
 
 .topbar {
@@ -825,4 +825,95 @@ button { cursor: pointer; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
   max-width: 92vw;
   text-align: center;
+}
+
+/* Ajustes UX v2: sin barra inferior, filtro select, resumen minimalista, promo sutil y categorías Super Admin */
+.fab {
+  bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+}
+.toast {
+  bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+}
+
+.filtro-cat-wrap {
+  padding: 10px 12px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--borde);
+}
+.select-filtro-cat {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 13px;
+  border: 1.5px solid var(--borde);
+  border-radius: 12px;
+  background: #f9fafb;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--texto);
+}
+.select-filtro-cat:focus {
+  outline: none;
+  border-color: var(--marca);
+  background: #fff;
+}
+
+.drawer-resumen-storage {
+  margin-top: auto;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--borde);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+}
+.resumen-linea-1 {
+  font-size: 12px;
+  font-weight: 650;
+  color: #344054;
+}
+.resumen-linea-2 {
+  font-size: 11.5px;
+  color: var(--suave);
+}
+
+.bloque-promo-sutil {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fafafa;
+  border: 1px solid var(--borde);
+}
+.promo-label {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #344054;
+}
+
+.super-cats-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.super-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #f2f4f7;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #344054;
+}
+.super-cat-chip button {
+  border: 0;
+  background: transparent;
+  color: #667085;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
 }
