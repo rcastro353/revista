@@ -615,7 +615,6 @@
   }
 
   async function enviarAPapelera(p) {
-    if (!confirm(`¿Enviar "${p.nombre}" a la Papelera? Podrás restaurarlo durante 7 días.`)) return;
     try {
       await api(`/api/admin/products/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
       state.storageCache.delete(state.cliente.slug);
