@@ -1,0 +1,1261 @@
+// REVISTA Control · PWA móvil (iPhone + Tablets Android, solo con internet)
+(() => {
+  'use strict';
+
+  const API_BASE = 'https://revista-api.revista-backend.workers.dev';
+  const SESSION_KEY = 'revista-admin-jwt-v1';
+  const PROMO_FILTER = '__PROMO__';
+  const $ = id => document.getElementById(id);
+
+  const SVG_OJO_ABIERTO = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const SVG_OJO_TACHADO = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 5c6.5 0 10 7 10 7a21.8 21.8 0 0 1-3.17 4.35"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M2 2l20 20"/></svg>';
+  const SVG_BASURA = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+  const SVG_LAPIZ = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+
+  const state = {
+    slugRuta: '',
+    token: '',
+    user: null,
+    cliente: null,
+    tiendas: [],
+    visitas: { hoy: 0, mes: 0 },
+    productos: [],
+    papelera: [],
+    seccion: 'catalogo',
+    filtroCategoria: '',
+    busqueda: '',
+    modoSeleccion: false,
+    seleccionados: new Set(),
+    editando: null,
+    fotosForm: [null, null, null],
+    cat1: '',
+    cat2: '',
+    categoriasExtra: new Set(),
+    slotActivo: 0,
+    assetKindActivo: '',
+    guardando: false,
+    tiendasSuper: []
+  };
+
+  // --- Control de conexión (solo con internet) ---
+  function actualizarEstadoRed() {
+    $('bannerOffline').classList.toggle('oculto', navigator.onLine !== false);
+  }
+  window.addEventListener('online', actualizarEstadoRed);
+  window.addEventListener('offline', actualizarEstadoRed);
+  actualizarEstadoRed();
+
+  // --- Utilidades ---
+  function normalizar(v) {
+    return String(v ?? '').trim().normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function colorContraste(hex) {
+    const h = String(hex || '#77b6d4').replace('#', '');
+    const s = h.length === 3 ? h.split('').map(c => c + c).join('') : h;
+    if (!/^[a-f\d]{6}$/i.test(s)) return '#ffffff';
+    const v = [0, 2, 4].map(i => parseInt(s.slice(i, i + 2), 16) / 255);
+    const brillo = v.map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+    return (brillo[0] * 0.2126 + brillo[1] * 0.7152 + brillo[2] * 0.0722) > 0.55 ? '#111111' : '#ffffff';
+  }
+
+  function formatoPrecio(v) {
+    if (v === null || v === undefined || v === '') return '';
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 'C$' + v;
+    return 'C$' + n.toLocaleString('es-NI', { maximumFractionDigits: 2 });
+  }
+
+  function formatoTelefono(wpp) {
+    const d = String(wpp || '').replace(/\D/g, '');
+    if (/^505\d{8}$/.test(d)) return d.slice(3, 7) + ' ' + d.slice(7);
+    return d ? '+' + d : '';
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.remove('oculto');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('oculto'), 2800);
+  }
+
+  function mostrarVista(id) {
+    ['vistaSplash', 'vistaLogin', 'vistaApp'].forEach(v => $(v).classList.toggle('oculto', v !== id));
+  }
+
+  function leerSlugDeRuta() {
+    const partes = location.pathname.split('/').filter(Boolean);
+    if (partes[0] === 'admin' && partes[1]) return decodeURIComponent(partes[1]).toLowerCase();
+    const q = new URLSearchParams(location.search).get('tienda');
+    return q ? q.trim().toLowerCase() : '';
+  }
+
+  // --- Branding dinámico (nombre, logo, favicon, splash y manifest para instalar en iPhone/Android) ---
+  function aplicarBrandingApp(brand) {
+    if (!brand) return;
+    const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(brand.color || brand.color_hex || '')
+      ? (brand.color || brand.color_hex) : '#77b6d4';
+    document.documentElement.style.setProperty('--marca', color);
+    document.documentElement.style.setProperty('--sobre-marca', colorContraste(color));
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
+
+    const nombre = brand.nombre || 'REVISTA';
+    document.title = `${nombre} · Control`;
+    document.querySelector('meta[name="apple-mobile-web-app-title"]')?.setAttribute('content', nombre);
+    $('loginTitulo').textContent = nombre;
+
+    const logo = brand.logo || brand.logo_url || '';
+    const favicon = brand.favicon || brand.favicon_url || logo || '/admin/icon.svg';
+    const splash = brand.splash || brand.splash_url || logo || '';
+
+    if (logo) {
+      $('loginLogo').src = logo;
+      $('appLogo').src = logo;
+      $('appLogo').classList.remove('oculto');
+      $('drawerLogo').src = logo;
+      $('drawerLogo').classList.remove('oculto');
+    }
+    if (splash) {
+      $('splashImg').src = splash;
+      $('splashImg').classList.remove('oculto');
+    }
+    if (favicon) {
+      $('faviconLink').href = favicon;
+      $('appleIconLink').href = favicon;
+    }
+
+    // Manifest dinámico para que al instalar desde /admin/<slug> tome el nombre y logo del negocio
+    try {
+      const startUrl = brand.slug ? `/admin/${encodeURIComponent(brand.slug)}` : '/admin/';
+      const manifestObj = {
+        name: nombre,
+        short_name: nombre.slice(0, 14),
+        start_url: startUrl,
+        scope: '/admin/',
+        display: 'standalone',
+        orientation: 'portrait',
+        background_color: '#ffffff',
+        theme_color: color,
+        icons: [
+          { src: favicon, sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+        ]
+      };
+      const blob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
+      $('manifestLink').href = URL.createObjectURL(blob);
+    } catch {}
+  }
+
+  // --- API Helper ---
+  async function api(path, options = {}) {
+    if (navigator.onLine === false) {
+      throw new Error('Necesitás conexión a internet para continuar.');
+    }
+    const headers = { ...(options.headers || {}) };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    if (options.body && !(options.body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const resp = await fetch(API_BASE + path, { ...options, headers });
+    const text = await resp.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch {}
+    if (resp.status === 401 && path !== '/api/auth/login') {
+      cerrarSesion();
+      throw new Error('Tu sesión venció. Volvé a entrar.');
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || `Error del servidor (${resp.status})`);
+    }
+    return data;
+  }
+
+  // --- Compresión suave a JPG alta calidad tipo revista (NO WebP) ---
+  async function prepararJpgAltaCalidad(file, maxLado = 1800, calidad = 0.90) {
+    // Si ya es JPG y pesa <= 450 KB, la dejamos tal cual sin recomprimir
+    if ((file.type === 'image/jpeg' || file.type === 'image/jpg') && file.size <= 450 * 1024) {
+      return file;
+    }
+    const bitmapUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+        el.src = bitmapUrl;
+      });
+      let { naturalWidth: w, naturalHeight: h } = img;
+      if (w > maxLado || h > maxLado) {
+        if (w >= h) { h = Math.round((h * maxLado) / w); w = maxLado; }
+        else { w = Math.round((w * maxLado) / h); h = maxLado; }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', calidad));
+      if (!blob) throw new Error('Error preparando la foto JPG.');
+      return blob;
+    } finally {
+      URL.revokeObjectURL(bitmapUrl);
+    }
+  }
+
+  async function subirImagenR2(blobOrFile, kind = 'product') {
+    const form = new FormData();
+    form.append('slug', state.cliente.slug);
+    form.append('kind', kind);
+    const ext = kind === 'product' ? 'jpg' : (blobOrFile.type === 'image/png' ? 'png' : 'jpg');
+    form.append('file', blobOrFile, `imagen.${ext}`);
+    return await api('/api/admin/upload', { method: 'POST', body: form });
+  }
+
+  // --- Carga de datos y verificación real "Online" ---
+  async function verificarCatalogoOnline() {
+    const pill = $('drawerEstadoOnline');
+    pill.className = 'estado-pill cargando';
+    pill.textContent = '● Verificando…';
+    try {
+      const resp = await fetch(`${API_BASE}/api/catalog?cliente=${encodeURIComponent(state.cliente.slug)}&ping=1`);
+      if (!resp.ok) throw new Error();
+      const d = await resp.json();
+      if (d?.cliente?.slug) {
+        pill.className = 'estado-pill online';
+        pill.textContent = '● Catálogo Online';
+      } else throw new Error();
+    } catch {
+      pill.className = 'estado-pill offline';
+      pill.textContent = '● Catálogo con problema';
+    }
+  }
+
+  async function cargarBootstrap(slugOverride = '') {
+    const slugTarget = slugOverride || state.cliente?.slug || state.slugRuta || '';
+    const q = slugTarget ? `?slug=${encodeURIComponent(slugTarget)}` : '';
+    const data = await api('/api/admin/bootstrap' + q);
+
+    state.user = data.user;
+    state.cliente = data.cliente;
+    state.tiendas = data.tiendas || [];
+    state.visitas = data.visitas || { hoy: 0, mes: 0 };
+    state.productos = data.productos || [];
+    state.papelera = data.papelera || [];
+
+    aplicarBrandingApp(state.cliente);
+    actualizarUIDrawer();
+    renderChipsCategorias();
+    renderCatalogo();
+    renderPapelera();
+    cargarFormConfig();
+    verificarCatalogoOnline();
+  }
+
+  function actualizarUIDrawer() {
+    const c = state.cliente;
+    $('drawerNombreTienda').textContent = c.nombre;
+    $('statHoy').textContent = String(state.visitas.hoy || 0);
+    $('statMes').textContent = String(state.visitas.mes || 0);
+    $('badgeCountCatalogo').textContent = String(state.productos.length);
+    $('badgeCountPapelera').textContent = String(state.papelera.length);
+    $('drawerWppUsuario').textContent = `Sesión: ${formatoTelefono(state.user?.whatsapp)} (${state.user?.role === 'superadmin' ? 'Super Admin' : 'Tienda'})`;
+
+    const urlPublica = `${location.origin}/${encodeURIComponent(c.slug)}`;
+    $('drawerAbrirWeb').href = urlPublica;
+    $('drawerAbrirWeb').textContent = `/${c.slug} ↗`;
+
+    const esSuper = state.user?.role === 'superadmin';
+    $('btnNavSuper').classList.toggle('oculto', !esSuper);
+    $('drawerSelectorWrap').classList.toggle('oculto', !esSuper || state.tiendas.length < 1);
+    if (esSuper) {
+      const sel = $('drawerSelectorTienda');
+      sel.replaceChildren();
+      for (const t of state.tiendas) {
+        const opt = document.createElement('option');
+        opt.value = t.slug;
+        opt.textContent = t.nombre + (t.activo ? '' : ' (Inactiva)');
+        if (t.slug === c.slug) opt.selected = true;
+        sel.append(opt);
+      }
+    }
+  }
+
+  // --- Navegación entre secciones ---
+  function cambiarSeccion(sec) {
+    state.seccion = sec;
+    $('secCatalogo').classList.toggle('oculto', sec !== 'catalogo');
+    $('secPapelera').classList.toggle('oculto', sec !== 'papelera');
+    $('secConfig').classList.toggle('oculto', sec !== 'config');
+    $('secSuper').classList.toggle('oculto', sec !== 'super');
+
+    const titulos = {
+      catalogo: 'Catálogo',
+      papelera: 'Papelera',
+      config: 'Configuración',
+      super: 'Super Admin'
+    };
+    $('appTitulo').textContent = titulos[sec] || 'Catálogo';
+
+    const enCat = sec === 'catalogo';
+    $('btnToggleBuscar').classList.toggle('oculto', !enCat);
+    $('btnToggleSeleccion').classList.toggle('oculto', !enCat);
+    if (!enCat && state.modoSeleccion) salirModoSeleccion();
+
+    document.querySelectorAll('.drawer-item, .tabbar-btn').forEach(b => {
+      b.classList.toggle('activo', b.dataset.seccion === sec);
+    });
+    cerrarDrawer();
+
+    if (sec === 'super') cargarTiendasSuper();
+  }
+
+  // --- Categorías y Lista de Productos (agrupada por Categoría 1) ---
+  function todasCategoriasDisponibles() {
+    const mapa = new Map();
+    for (const c of (state.cliente?.categorias_sugeridas || [])) {
+      const s = String(c || '').trim();
+      if (s && !mapa.has(normalizar(s))) mapa.set(normalizar(s), s);
+    }
+    for (const p of state.productos) {
+      for (const c of [p.categoria_1, p.categoria_2]) {
+        const s = String(c || '').trim();
+        if (s && !mapa.has(normalizar(s))) mapa.set(normalizar(s), s);
+      }
+    }
+    for (const c of state.categoriasExtra) {
+      const s = String(c || '').trim();
+      if (s && !mapa.has(normalizar(s))) mapa.set(normalizar(s), s);
+    }
+    return [...mapa.values()].sort((a, b) => a.localeCompare(b, 'es'));
+  }
+
+  function renderChipsCategorias() {
+    const barra = $('barraCategorias');
+    barra.replaceChildren();
+    const crear = (txt, val) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (state.filtroCategoria === val ? ' activo' : '');
+      b.textContent = txt;
+      b.addEventListener('click', () => {
+        state.filtroCategoria = val;
+        renderChipsCategorias();
+        renderCatalogo();
+      });
+      return b;
+    };
+    barra.append(crear('Todos', ''));
+    const promos = state.productos.filter(p => p.promocion && Number(p.precio_descuento) > 0).length;
+    barra.append(crear(`🔥 Promociones (${promos})`, PROMO_FILTER));
+
+    const usadas = new Map();
+    for (const p of state.productos) {
+      for (const c of [p.categoria_1, p.categoria_2]) {
+        const s = String(c || '').trim();
+        if (s && !usadas.has(normalizar(s))) usadas.set(normalizar(s), s);
+      }
+    }
+    for (const cat of [...usadas.values()].sort((a, b) => a.localeCompare(b, 'es'))) {
+      barra.append(crear(cat, cat));
+    }
+  }
+
+  function renderCatalogo() {
+    const cont = $('listaProductos');
+    cont.replaceChildren();
+    const q = normalizar(state.busqueda);
+
+    const filtrados = state.productos.filter(p => {
+      if (state.filtroCategoria === PROMO_FILTER) {
+        if (!(p.promocion && Number(p.precio_descuento) > 0)) return false;
+      } else if (state.filtroCategoria) {
+        const fc = normalizar(state.filtroCategoria);
+        if (normalizar(p.categoria_1) !== fc && normalizar(p.categoria_2) !== fc) return false;
+      }
+      if (q) {
+        const texto = normalizar(`${p.nombre} ${p.codigo} ${p.categoria_1} ${p.categoria_2}`);
+        if (!texto.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!filtrados.length) {
+      cont.innerHTML = `<div class="estado-vacio"><p>${q || state.filtroCategoria ? 'No encontramos prendas con ese filtro.' : 'Aún no hay productos. Tocá + para agregar el primero.'}</p></div>`;
+      return;
+    }
+
+    // Agrupar por Categoría 1 (igual que la vista de AppSheet)
+    const grupos = new Map();
+    for (const p of filtrados) {
+      const g = p.categoria_1 || 'Sin categoría';
+      if (!grupos.has(g)) grupos.set(g, []);
+      grupos.get(g).push(p);
+    }
+    const nombresGrupos = [...grupos.keys()].sort((a, b) => a.localeCompare(b, 'es'));
+
+    const frag = document.createDocumentFragment();
+    for (const nombreGrupo of nombresGrupos) {
+      const h = document.createElement('div');
+      h.className = 'grupo-header';
+      h.textContent = nombreGrupo;
+      frag.append(h);
+
+      for (const p of grupos.get(nombreGrupo)) {
+        const fila = document.createElement('article');
+        fila.className = 'fila-producto' + (p.activo ? '' : ' oculto-catalogo');
+
+        if (state.modoSeleccion) {
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'fila-check';
+          cb.checked = state.seleccionados.has(p.id);
+          cb.addEventListener('change', () => {
+            if (cb.checked) state.seleccionados.add(p.id);
+            else state.seleccionados.delete(p.id);
+            $('textoSeleccion').textContent = `${state.seleccionados.size} seleccionado${state.seleccionados.size === 1 ? '' : 's'}`;
+          });
+          fila.append(cb);
+        }
+
+        const foto0 = p.fotos?.[0]?.url || '';
+        if (foto0) {
+          const img = document.createElement('img');
+          img.className = 'fila-thumb';
+          img.src = foto0;
+          img.alt = p.nombre;
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          img.onerror = () => {
+            const ph = document.createElement('div');
+            ph.className = 'fila-thumb-vacio';
+            ph.textContent = 'Sin foto';
+            img.replaceWith(ph);
+          };
+          fila.append(img);
+        } else {
+          const ph = document.createElement('div');
+          ph.className = 'fila-thumb-vacio';
+          ph.textContent = 'Sin foto';
+          fila.append(ph);
+        }
+
+        const cuerpo = document.createElement('div');
+        cuerpo.className = 'fila-cuerpo';
+
+        const arriba = document.createElement('div');
+        arriba.className = 'fila-arriba';
+
+        const textos = document.createElement('div');
+        textos.className = 'fila-textos';
+        const tit = document.createElement('h3');
+        tit.className = 'fila-nombre';
+        tit.textContent = p.nombre;
+        textos.append(tit);
+        if (p.codigo) {
+          const cod = document.createElement('div');
+          cod.className = 'fila-codigo';
+          cod.textContent = p.codigo;
+          textos.append(cod);
+        }
+
+        const precioCol = document.createElement('div');
+        precioCol.className = 'fila-precio-col';
+        if (p.promocion && Number(p.precio_descuento) > 0) {
+          precioCol.innerHTML = `<span class="fila-precio-tachado">${formatoPrecio(p.precio)}</span><span class="fila-precio-oferta">${formatoPrecio(p.precio_descuento)}</span>`;
+        } else {
+          precioCol.innerHTML = `<span class="fila-precio">${formatoPrecio(p.precio)}</span>`;
+        }
+        arriba.append(textos, precioCol);
+
+        const abajo = document.createElement('div');
+        abajo.className = 'fila-abajo';
+
+        const tags = document.createElement('div');
+        tags.className = 'fila-tags';
+        if (!p.activo) {
+          const t = document.createElement('span');
+          t.className = 'tag-oculto';
+          t.textContent = 'Oculto';
+          tags.append(t);
+        }
+        if (p.categoria_2) {
+          const t2 = document.createElement('span');
+          t2.className = 'tag-cat2';
+          t2.textContent = `+ ${p.categoria_2}`;
+          tags.append(t2);
+        }
+
+        const acciones = document.createElement('div');
+        acciones.className = 'fila-acciones';
+
+        // 1. Ojito en silueta (visible / oculto)
+        const btnOjo = document.createElement('button');
+        btnOjo.type = 'button';
+        btnOjo.className = 'btn-accion-silueta ' + (p.activo ? 'ojo-visible' : 'ojo-oculto');
+        btnOjo.innerHTML = p.activo ? SVG_OJO_ABIERTO : SVG_OJO_TACHADO;
+        btnOjo.title = p.activo ? 'Visible en catálogo (tocar para ocultar)' : 'Oculto en catálogo (tocar para mostrar)';
+        btnOjo.addEventListener('click', e => {
+          e.stopPropagation();
+          toggleVisibilidad(p);
+        });
+
+        // 2. Basurero (enviar a Papelera 7 días)
+        const btnBorrar = document.createElement('button');
+        btnBorrar.type = 'button';
+        btnBorrar.className = 'btn-accion-silueta btn-borrar';
+        btnBorrar.innerHTML = SVG_BASURA;
+        btnBorrar.title = 'Enviar a papelera (7 días)';
+        btnBorrar.addEventListener('click', e => {
+          e.stopPropagation();
+          enviarAPapelera(p);
+        });
+
+        // 3. Lápiz (editar)
+        const btnEditar = document.createElement('button');
+        btnEditar.type = 'button';
+        btnEditar.className = 'btn-accion-silueta';
+        btnEditar.innerHTML = SVG_LAPIZ;
+        btnEditar.title = 'Editar producto';
+        btnEditar.addEventListener('click', e => {
+          e.stopPropagation();
+          abrirModalProducto(p);
+        });
+
+        acciones.append(btnOjo, btnBorrar, btnEditar);
+        abajo.append(tags, acciones);
+
+        cuerpo.append(arriba, abajo);
+        fila.append(cuerpo);
+        fila.addEventListener('click', () => {
+          if (state.modoSeleccion) {
+            const cb = fila.querySelector('.fila-check');
+            if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); }
+          } else {
+            abrirModalProducto(p);
+          }
+        });
+        frag.append(fila);
+      }
+    }
+    cont.append(frag);
+  }
+
+  async function toggleVisibilidad(p) {
+    const nuevo = !p.activo;
+    p.activo = nuevo;
+    renderCatalogo();
+    try {
+      await api(`/api/admin/products/${encodeURIComponent(p.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ activo: nuevo })
+      });
+      toast(nuevo ? 'Prenda visible en catálogo' : 'Prenda ocultada del catálogo');
+    } catch (error) {
+      p.activo = !nuevo;
+      renderCatalogo();
+      toast(error.message);
+    }
+  }
+
+  async function enviarAPapelera(p) {
+    if (!confirm(`¿Enviar "${p.nombre}" a la Papelera? Podrás restaurarlo durante 7 días.`)) return;
+    try {
+      await api(`/api/admin/products/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      toast('Movido a Papelera (se borra en 7 días)');
+      await cargarBootstrap();
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  // --- Selección múltiple ---
+  function salirModoSeleccion() {
+    state.modoSeleccion = false;
+    state.seleccionados.clear();
+    $('barraSeleccion').classList.add('oculto');
+    $('btnToggleSeleccion').classList.remove('activo');
+    renderCatalogo();
+  }
+
+  // --- Papelera (7 días) ---
+  function renderPapelera() {
+    const cont = $('listaPapelera');
+    cont.replaceChildren();
+    if (!state.papelera.length) {
+      cont.innerHTML = '<div class="estado-vacio"><p>La papelera está vacía.</p></div>';
+      return;
+    }
+    for (const p of state.papelera) {
+      const card = document.createElement('div');
+      card.className = 'card-papelera';
+      const foto0 = p.fotos?.[0]?.url || '';
+      if (foto0) {
+        const img = document.createElement('img');
+        img.className = 'fila-thumb';
+        img.src = foto0;
+        img.alt = p.nombre;
+        card.append(img);
+      }
+      const info = document.createElement('div');
+      info.className = 'fila-textos';
+      const diasPasados = p.deleted_at
+        ? Math.floor((Date.now() - new Date(p.deleted_at.replace(' ', 'T') + 'Z').getTime()) / 86400000)
+        : 0;
+      const restantes = Math.max(1, 7 - diasPasados);
+      info.innerHTML = `<h3 class="fila-nombre">${p.nombre}</h3><div class="fila-codigo">Quedan ~${restantes} día${restantes === 1 ? '' : 's'}</div>`;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-primario btn-compacto';
+      btn.textContent = 'Restaurar';
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/api/admin/products/${encodeURIComponent(p.id)}/restore`, { method: 'POST' });
+          toast('Producto restaurado al catálogo');
+          await cargarBootstrap();
+        } catch (err) { toast(err.message); }
+      });
+
+      card.append(info, btn);
+      cont.append(card);
+    }
+  }
+
+  // --- Modal Crear / Editar Producto ---
+  function renderGridFotos() {
+    const grid = $('gridFotos');
+    grid.replaceChildren();
+    for (let i = 0; i < 3; i++) {
+      const item = state.fotosForm[i];
+      const slot = document.createElement('div');
+      slot.className = 'slot-foto' + (item?.url ? ' con-foto' : '') + (item?.subiendo ? ' subiendo' : '');
+
+      if (item?.url) {
+        const img = document.createElement('img');
+        img.src = item.url;
+        img.alt = `Foto ${i + 1}`;
+        slot.append(img);
+        if (item.sizeLabel) {
+          const b = document.createElement('span');
+          b.className = 'slot-foto-badge';
+          b.textContent = item.sizeLabel;
+          slot.append(b);
+        }
+        const quitar = document.createElement('button');
+        quitar.type = 'button';
+        quitar.className = 'slot-foto-quitar';
+        quitar.textContent = '×';
+        quitar.addEventListener('click', e => {
+          e.stopPropagation();
+          state.fotosForm[i] = null;
+          renderGridFotos();
+        });
+        slot.append(quitar);
+      } else {
+        slot.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg><span>Foto ${i + 1}</span>`;
+      }
+
+      slot.addEventListener('click', () => {
+        if (item?.subiendo) return;
+        state.slotActivo = i;
+        $('inputFotoArchivo').value = '';
+        $('inputFotoArchivo').click();
+      });
+      grid.append(slot);
+    }
+  }
+
+  function renderPickersCategorias() {
+    const todas = todasCategoriasDisponibles();
+    const p1 = $('pickerCat1');
+    const p2 = $('pickerCat2');
+    p1.replaceChildren();
+    p2.replaceChildren();
+
+    for (const cat of todas) {
+      const b1 = document.createElement('button');
+      b1.type = 'button';
+      b1.className = 'cat-pill' + (normalizar(state.cat1) === normalizar(cat) ? ' seleccionada' : '');
+      b1.textContent = cat;
+      b1.addEventListener('click', () => {
+        state.cat1 = cat;
+        if (normalizar(state.cat2) === normalizar(cat)) state.cat2 = '';
+        renderPickersCategorias();
+      });
+      p1.append(b1);
+
+      const b2 = document.createElement('button');
+      b2.type = 'button';
+      const esCat1 = normalizar(state.cat1) === normalizar(cat);
+      b2.className = 'cat-pill' + (normalizar(state.cat2) === normalizar(cat) ? ' seleccionada' : '');
+      b2.disabled = esCat1;
+      b2.textContent = cat;
+      b2.addEventListener('click', () => {
+        state.cat2 = normalizar(state.cat2) === normalizar(cat) ? '' : cat;
+        renderPickersCategorias();
+      });
+      p2.append(b2);
+    }
+    $('btnQuitarCat2').classList.toggle('oculto', !state.cat2);
+  }
+
+  function abrirModalProducto(p) {
+    state.editando = p || null;
+    state.cat1 = p?.categoria_1 || '';
+    state.cat2 = p?.categoria_2 || '';
+    $('modalTitulo').textContent = p ? 'Editar producto' : 'Nuevo producto';
+    $('prodId').value = p?.id || '';
+    $('prodNombre').value = p?.nombre || '';
+    $('prodCodigo').value = p?.codigo || '';
+    $('prodPrecio').value = p?.precio != null ? p.precio : '';
+    $('prodPromocion').checked = Boolean(p?.promocion);
+    $('prodDescuento').value = p?.precio_descuento != null ? p.precio_descuento : '';
+    $('campoDescuento').classList.toggle('oculto', !$('prodPromocion').checked);
+
+    $('prodTallas').value = p?.tallas || '';
+    $('prodColores').value = p?.colores || '';
+    $('prodDescripcion').value = p?.descripcion || '';
+    $('detallesOpcionales').open = Boolean(p?.tallas || p?.colores || p?.descripcion);
+
+    const fotos = Array.isArray(p?.fotos) ? p.fotos : [];
+    state.fotosForm = [0, 1, 2].map(i => fotos[i]
+      ? { key: fotos[i].key, url: fotos[i].url, sizeLabel: '', subiendo: false } : null);
+
+    $('formError').classList.add('oculto');
+    renderGridFotos();
+    renderPickersCategorias();
+    $('modalProducto').classList.remove('oculto');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function cerrarModalProducto() {
+    $('modalProducto').classList.add('oculto');
+    document.body.style.overflow = '';
+  }
+
+  async function manejarFotoProducto(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const idx = state.slotActivo;
+    const anterior = state.fotosForm[idx];
+    const preview = URL.createObjectURL(file);
+    state.fotosForm[idx] = { url: preview, key: '', sizeLabel: '…', subiendo: true };
+    renderGridFotos();
+
+    try {
+      const jpg = await prepararJpgAltaCalidad(file);
+      const kb = Math.max(1, Math.round(jpg.size / 1024));
+      const res = await subirImagenR2(jpg, 'product');
+      state.fotosForm[idx] = { key: res.key, url: res.url, sizeLabel: `${kb} KB`, subiendo: false };
+      toast(`Foto ${idx + 1} subida (${kb} KB JPG)`);
+    } catch (err) {
+      state.fotosForm[idx] = anterior || null;
+      toast(err.message || 'Error subiendo foto.');
+    } finally {
+      URL.revokeObjectURL(preview);
+      renderGridFotos();
+    }
+  }
+
+  async function guardarProducto(event) {
+    event.preventDefault();
+    if (state.guardando) return;
+    const errEl = $('formError');
+    errEl.classList.add('oculto');
+
+    if (state.fotosForm.some(f => f?.subiendo)) {
+      errEl.textContent = 'Esperá a que termine de subir la foto.';
+      errEl.classList.remove('oculto');
+      return;
+    }
+    const nombre = $('prodNombre').value.trim();
+    if (!nombre) {
+      errEl.textContent = 'Escribí el nombre del producto.';
+      errEl.classList.remove('oculto');
+      $('prodNombre').focus();
+      return;
+    }
+    if (!state.cat1) {
+      errEl.textContent = 'Debés elegir la Categoría 1 antes de guardar.';
+      errEl.classList.remove('oculto');
+      return;
+    }
+
+    const promocion = $('prodPromocion').checked;
+    const descuentoRaw = $('prodDescuento').value.trim();
+    if (promocion && !(Number(descuentoRaw) > 0)) {
+      errEl.textContent = 'Indicá el precio de oferta para la promoción.';
+      errEl.classList.remove('oculto');
+      return;
+    }
+
+    const payload = {
+      slug: state.cliente.slug,
+      nombre,
+      codigo: $('prodCodigo').value.trim(),
+      categoria_1: state.cat1,
+      categoria_2: state.cat2,
+      precio: $('prodPrecio').value.trim(),
+      promocion,
+      precio_descuento: promocion ? descuentoRaw : '',
+      tallas: $('prodTallas').value.trim(),
+      colores: $('prodColores').value.trim(),
+      descripcion: $('prodDescripcion').value.trim(),
+      fotos: state.fotosForm.filter(Boolean).map(f => f.key)
+    };
+
+    state.guardando = true;
+    const btn = $('btnGuardarProducto');
+    btn.disabled = true;
+    btn.textContent = 'Guardando…';
+    try {
+      if (state.editando?.id) {
+        await api(`/api/admin/products/${encodeURIComponent(state.editando.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload)
+        });
+      } else {
+        await api('/api/admin/products', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+      }
+      cerrarModalProducto();
+      toast(state.editando ? 'Producto actualizado' : 'Producto agregado');
+      await cargarBootstrap();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('oculto');
+    } finally {
+      state.guardando = false;
+      btn.disabled = false;
+      btn.textContent = 'Guardar';
+    }
+  }
+
+  // --- Configuración de Tienda ---
+  function cargarFormConfig() {
+    const c = state.cliente;
+    if (!c) return;
+    $('cfgWhatsapp').value = formatoTelefono(c.whatsapp);
+    const hex = /^#[a-f\d]{6}$/i.test(c.color_hex) ? c.color_hex : '#77b6d4';
+    $('cfgColorPicker').value = hex;
+    $('cfgColorHex').value = hex;
+
+    const setPrev = (imgId, phId, url) => {
+      if (url) { $(imgId).src = url; $(imgId).classList.remove('oculto'); $(phId).classList.add('oculto'); }
+      else { $(imgId).classList.add('oculto'); $(phId).classList.remove('oculto'); }
+    };
+    setPrev('prevLogo', 'phLogo', c.logo_url);
+    setPrev('prevFavicon', 'phFavicon', c.favicon_url);
+    setPrev('prevSplash', 'phSplash', c.splash_url);
+  }
+
+  async function manejarAssetMarca(event) {
+    const file = event.target.files?.[0];
+    if (!file || !state.assetKindActivo) return;
+    const kind = state.assetKindActivo;
+    toast(`Subiendo ${kind}…`);
+    try {
+      const res = await subirImagenR2(file, kind);
+      const patch = { slug: state.cliente.slug };
+      patch[`${kind}_key`] = res.key;
+      const upd = await api('/api/admin/settings', { method: 'PATCH', body: JSON.stringify(patch) });
+      state.cliente = upd.cliente;
+      aplicarBrandingApp(state.cliente);
+      cargarFormConfig();
+      toast('Imagen de marca actualizada');
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  // --- Super Admin ---
+  async function cargarTiendasSuper() {
+    const cont = $('listaTiendasSuper');
+    cont.innerHTML = '<div class="estado-vacio"><div class="spinner" style="margin:0 auto"></div></div>';
+    try {
+      const data = await api('/api/super/clients');
+      state.tiendasSuper = data.tiendas || [];
+      cont.replaceChildren();
+      for (const t of state.tiendasSuper) {
+        const card = document.createElement('div');
+        card.className = 'card-tienda-super';
+        const passReal = t.acceso?.password || '—';
+        const wppLogin = formatoTelefono(t.acceso?.whatsapp || t.whatsapp);
+
+        card.innerHTML = `
+          <div class="tienda-super-top">
+            <div>
+              <strong>${t.nombre}</strong>
+              <span class="etiqueta-suave">/${t.slug} · ${t.activo ? 'Activa' : 'Inactiva'}</span>
+            </div>
+            <span style="width:22px;height:22px;border-radius:50%;background:${t.color_hex};border:1px solid #ddd"></span>
+          </div>
+          <div class="tienda-super-meta">
+            <span>📦 ${t.total_productos} productos</span>
+            <span>👁 ${t.visitas_mes} visitas este mes</span>
+          </div>
+          <div class="tienda-credenciales">
+            <div class="cred-fila"><span>WhatsApp login:</span><span class="cred-valor">${wppLogin}</span></div>
+            <div class="cred-fila"><span>Contraseña:</span><span class="cred-valor">${passReal}</span></div>
+          </div>
+        `;
+
+        const btns = document.createElement('div');
+        btns.className = 'tienda-super-btns';
+
+        const bGestionar = document.createElement('button');
+        bGestionar.type = 'button';
+        bGestionar.className = 'btn-primario btn-compacto';
+        bGestionar.textContent = 'Gestionar';
+        bGestionar.addEventListener('click', async () => {
+          await cargarBootstrap(t.slug);
+          cambiarSeccion('catalogo');
+        });
+
+        const bEditar = document.createElement('button');
+        bEditar.type = 'button';
+        bEditar.className = 'btn-secundario btn-compacto';
+        bEditar.textContent = 'Editar acceso';
+        bEditar.addEventListener('click', () => abrirModalTienda(t));
+
+        const bLink = document.createElement('button');
+        bLink.type = 'button';
+        bLink.className = 'btn-secundario btn-compacto';
+        bLink.textContent = 'Copiar /admin';
+        bLink.addEventListener('click', () => {
+          navigator.clipboard?.writeText(`${location.origin}/admin/${t.slug}`);
+          toast(`Copiado: /admin/${t.slug}`);
+        });
+
+        btns.append(bGestionar, bEditar, bLink);
+        card.append(btns);
+        cont.append(card);
+      }
+    } catch (err) {
+      cont.innerHTML = `<p class="alerta-error">${err.message}</p>`;
+    }
+  }
+
+  function abrirModalTienda(t) {
+    $('tituloModalTienda').textContent = t ? `Editar ${t.nombre}` : 'Nueva tienda';
+    $('tiendaId').value = t?.id || '';
+    $('tiendaNombre').value = t?.nombre || '';
+    $('tiendaSlug').value = t?.slug || '';
+    $('campoTiendaSlug').classList.toggle('oculto', Boolean(t));
+    $('tiendaWpp').value = formatoTelefono(t?.acceso?.whatsapp || t?.whatsapp || '');
+    $('tiendaPass').value = t?.acceso?.password || '';
+    $('tiendaColor').value = /^#[a-f\d]{6}$/i.test(t?.color_hex || '') ? t.color_hex : '#77b6d4';
+    $('tiendaActiva').checked = t ? Boolean(t.activo) : true;
+    $('campoTiendaActiva').classList.toggle('oculto', !t);
+    $('tiendaError').classList.add('oculto');
+    $('modalTienda').classList.remove('oculto');
+  }
+
+  // --- Drawer ---
+  function abrirDrawer() { $('drawerOverlay').classList.remove('oculto'); }
+  function cerrarDrawer() { $('drawerOverlay').classList.add('oculto'); }
+
+  function cerrarSesion() {
+    state.token = '';
+    state.user = null;
+    try { localStorage.removeItem(SESSION_KEY); } catch {}
+    cerrarDrawer();
+    $('loginPassword').value = '';
+    mostrarVista('vistaLogin');
+  }
+
+  // --- Eventos ---
+  $('btnToggleLoginPass').addEventListener('click', () => {
+    const inp = $('loginPassword');
+    inp.type = inp.type === 'password' ? 'text' : 'password';
+  });
+
+  $('formLogin').addEventListener('submit', async e => {
+    e.preventDefault();
+    const errEl = $('loginError');
+    errEl.classList.add('oculto');
+    const btn = $('btnLogin');
+    btn.disabled = true;
+    btn.textContent = 'Entrando…';
+    try {
+      const res = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          whatsapp: $('loginWhatsapp').value.trim(),
+          password: $('loginPassword').value
+        })
+      });
+      state.token = res.token;
+      try { localStorage.setItem(SESSION_KEY, res.token); } catch {}
+      await cargarBootstrap(res.user.slug || state.slugRuta);
+      mostrarVista('vistaApp');
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('oculto');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Entrar';
+    }
+  });
+
+  // ¿Olvidaste tu contraseña?
+  $('btnAbrirOlvide').addEventListener('click', () => {
+    $('olvideWhatsapp').value = $('loginWhatsapp').value.trim();
+    $('olvideNoEncontrado').classList.add('oculto');
+    $('modalOlvide').classList.remove('oculto');
+  });
+  $('btnCerrarOlvide').addEventListener('click', () => $('modalOlvide').classList.add('oculto'));
+  $('formOlvide').addEventListener('submit', async e => {
+    e.preventDefault();
+    const wpp = $('olvideWhatsapp').value.trim();
+    if (!wpp) return;
+    const btn = $('btnVerificarOlvide');
+    btn.disabled = true;
+    btn.textContent = 'Verificando…';
+    try {
+      const res = await api('/api/auth/check-whatsapp', {
+        method: 'POST',
+        body: JSON.stringify({ whatsapp: wpp })
+      });
+      const soporte = res.supportWhatsapp || '50581536640';
+      if (res.exists) {
+        const msg = encodeURIComponent(`Hola, olvidé mi contraseña, mi WhatsApp es ${formatoTelefono(res.whatsapp)} y mi negocio es ${res.negocio}`);
+        window.open(`https://wa.me/${soporte}?text=${msg}`, '_blank', 'noopener,noreferrer');
+        $('modalOlvide').classList.add('oculto');
+      } else {
+        $('btnContactanosWpp').href = `https://wa.me/${soporte}`;
+        $('olvideNoEncontrado').classList.remove('oculto');
+      }
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Continuar';
+    }
+  });
+
+  $('btnMenu').addEventListener('click', abrirDrawer);
+  $('btnCerrarDrawer').addEventListener('click', cerrarDrawer);
+  $('drawerOverlay').addEventListener('click', e => { if (e.target === $('drawerOverlay')) cerrarDrawer(); });
+  $('btnCerrarSesion').addEventListener('click', cerrarSesion);
+
+  $('drawerSelectorTienda').addEventListener('change', async e => {
+    await cargarBootstrap(e.target.value);
+    cerrarDrawer();
+  });
+
+  $('btnCopiarEnlaceDrawer').addEventListener('click', async () => {
+    const url = `${location.origin}/${encodeURIComponent(state.cliente.slug)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('Enlace del catálogo copiado');
+    } catch {
+      toast(url);
+    }
+  });
+
+  document.querySelectorAll('.drawer-item, .tabbar-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.seccion) cambiarSeccion(btn.dataset.seccion);
+    });
+  });
+
+  $('btnToggleBuscar').addEventListener('click', () => {
+    const w = $('wrapBuscador');
+    w.classList.toggle('oculto');
+    $('btnToggleBuscar').classList.toggle('activo', !w.classList.contains('oculto'));
+    if (!w.classList.contains('oculto')) $('inputBuscar').focus();
+  });
+  $('inputBuscar').addEventListener('input', e => {
+    state.busqueda = e.target.value;
+    $('btnLimpiarBuscar').classList.toggle('oculto', !state.busqueda);
+    renderCatalogo();
+  });
+  $('btnLimpiarBuscar').addEventListener('click', () => {
+    state.busqueda = '';
+    $('inputBuscar').value = '';
+    $('btnLimpiarBuscar').classList.add('oculto');
+    renderCatalogo();
+  });
+
+  $('btnToggleSeleccion').addEventListener('click', () => {
+    if (state.modoSeleccion) salirModoSeleccion();
+    else {
+      state.modoSeleccion = true;
+      state.seleccionados.clear();
+      $('textoSeleccion').textContent = '0 seleccionados';
+      $('barraSeleccion').classList.remove('oculto');
+      $('btnToggleSeleccion').classList.add('activo');
+      renderCatalogo();
+    }
+  });
+  $('btnCancelarSeleccion').addEventListener('click', salirModoSeleccion);
+  $('btnBorrarSeleccion').addEventListener('click', async () => {
+    const ids = [...state.seleccionados];
+    if (!ids.length) return;
+    if (!confirm(`¿Enviar ${ids.length} producto(s) a la Papelera (7 días)?`)) return;
+    try {
+      await Promise.all(ids.map(id => api(`/api/admin/products/${encodeURIComponent(id)}`, { method: 'DELETE' })));
+      salirModoSeleccion();
+      toast(`${ids.length} producto(s) enviados a Papelera`);
+      await cargarBootstrap();
+    } catch (err) { toast(err.message); }
+  });
+
+  $('btnRefrescar').addEventListener('click', () => {
+    cargarBootstrap().then(() => toast('Catálogo actualizado')).catch(e => toast(e.message));
+  });
+
+  $('btnNuevoProducto').addEventListener('click', () => abrirModalProducto(null));
+  $('btnCerrarModalX').addEventListener('click', cerrarModalProducto);
+  $('btnCancelarModal').addEventListener('click', cerrarModalProducto);
+  $('inputFotoArchivo').addEventListener('change', manejarFotoProducto);
+  $('formProducto').addEventListener('submit', guardarProducto);
+  $('btnQuitarCat2').addEventListener('click', () => { state.cat2 = ''; renderPickersCategorias(); });
+  $('btnAgregarCategoria').addEventListener('click', () => {
+    const val = $('inputNuevaCategoria').value.trim();
+    if (!val) return;
+    state.categoriasExtra.add(val);
+    if (!state.cat1) state.cat1 = val;
+    else if (!state.cat2 && normalizar(state.cat1) !== normalizar(val)) state.cat2 = val;
+    $('inputNuevaCategoria').value = '';
+    renderPickersCategorias();
+  });
+  $('prodPromocion').addEventListener('change', e => {
+    $('campoDescuento').classList.toggle('oculto', !e.target.checked);
+    if (e.target.checked) $('prodDescuento').focus();
+  });
+
+  // Config
+  $('cfgColorPicker').addEventListener('input', e => { $('cfgColorHex').value = e.target.value; });
+  $('cfgColorHex').addEventListener('input', e => {
+    if (/^#[a-f\d]{6}$/i.test(e.target.value)) $('cfgColorPicker').value = e.target.value;
+  });
+  document.querySelectorAll('.asset-box').forEach(box => {
+    box.addEventListener('click', () => {
+      state.assetKindActivo = box.dataset.kind;
+      $('inputAssetArchivo').value = '';
+      $('inputAssetArchivo').click();
+    });
+  });
+  $('inputAssetArchivo').addEventListener('change', manejarAssetMarca);
+  $('formConfig').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('btnGuardarConfig');
+    btn.disabled = true;
+    btn.textContent = 'Guardando…';
+    try {
+      const upd = await api('/api/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          slug: state.cliente.slug,
+          whatsapp: $('cfgWhatsapp').value.trim(),
+          color_hex: $('cfgColorHex').value.trim()
+        })
+      });
+      state.cliente = upd.cliente;
+      aplicarBrandingApp(state.cliente);
+      toast('Configuración guardada');
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Guardar configuración';
+    }
+  });
+
+  // Super Admin eventos
+  $('btnNuevaTienda').addEventListener('click', () => abrirModalTienda(null));
+  $('btnCerrarModalTienda').addEventListener('click', () => $('modalTienda').classList.add('oculto'));
+  $('formTienda').addEventListener('submit', async e => {
+    e.preventDefault();
+    const errEl = $('tiendaError');
+    errEl.classList.add('oculto');
+    const id = $('tiendaId').value;
+    try {
+      if (id) {
+        await api(`/api/super/clients/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            nombre: $('tiendaNombre').value.trim(),
+            login_whatsapp: $('tiendaWpp').value.trim(),
+            password: $('tiendaPass').value.trim(),
+            color_hex: $('tiendaColor').value,
+            activo: $('tiendaActiva').checked
+          })
+        });
+      } else {
+        await api('/api/super/clients', {
+          method: 'POST',
+          body: JSON.stringify({
+            nombre: $('tiendaNombre').value.trim(),
+            slug: $('tiendaSlug').value.trim(),
+            whatsapp: $('tiendaWpp').value.trim(),
+            password: $('tiendaPass').value.trim(),
+            color_hex: $('tiendaColor').value
+          })
+        });
+      }
+      $('modalTienda').classList.add('oculto');
+      toast(id ? 'Tienda actualizada' : 'Tienda creada');
+      await cargarTiendasSuper();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('oculto');
+    }
+  });
+
+  $('btnDescargarRespaldo').addEventListener('click', async () => {
+    try {
+      const resp = await fetch(`${API_BASE}/api/super/backup`, {
+        headers: { Authorization: `Bearer ${state.token}` }
+      });
+      if (!resp.ok) throw new Error('No se pudo descargar el respaldo.');
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `revista-respaldo-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Respaldo descargado');
+    } catch (err) { toast(err.message); }
+  });
+
+  // --- Inicio ---
+  async function init() {
+    state.slugRuta = leerSlugDeRuta();
+
+    // 1. Si entró a /admin/<slug>, pintar splash + logo + nombre + manifest al instante
+    if (state.slugRuta) {
+      try {
+        const resp = await fetch(`${API_BASE}/api/brand?slug=${encodeURIComponent(state.slugRuta)}`);
+        if (resp.ok) {
+          const brand = await resp.json();
+          aplicarBrandingApp(brand);
+          $('splashTexto').textContent = brand.nombre;
+        }
+      } catch {}
+    }
+
+    // 2. Comprobar sesión guardada
+    try { state.token = localStorage.getItem(SESSION_KEY) || ''; } catch {}
+    if (state.token) {
+      try {
+        await cargarBootstrap(state.slugRuta);
+        mostrarVista('vistaApp');
+        return;
+      } catch {}
+    }
+    mostrarVista('vistaLogin');
+  }
+
+  init();
+})();

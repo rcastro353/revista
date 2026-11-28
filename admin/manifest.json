@@ -1,0 +1,19 @@
+{
+  "name": "REVISTA Control",
+  "short_name": "REVISTA",
+  "description": "Gestión de catálogo y fotos para tiendas REVISTA",
+  "start_url": "/admin/",
+  "scope": "/admin/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#77b6d4",
+  "icons": [
+    {
+      "src": "/admin/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

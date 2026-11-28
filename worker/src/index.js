@@ -1,12 +1,37 @@
 // REVISTA API · Cloudflare Worker (Cuenta B)
-// Lee clientes y productos desde Cloudflare D1 (revista-db) y enlaza fotos de R2 (revista-fotos).
+// Maneja: Catálogo público (D1 + R2), Visitas, Auth por WhatsApp, PWA Admin,
+// Papelera 7 días, Configuración de tienda, Super Admin y Cron diario (limpieza + respaldo).
 
-const CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutos en caché de borde para cambios rápidos
+const CACHE_TTL_MS = 2 * 60 * 1000;
 const CONSERVAR_SEGUNDOS = 7 * 24 * 60 * 60;
+const JWT_EXP_SEC = 30 * 24 * 60 * 60; // 30 días de sesión en iPhone / tablets
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const ALLOWED_MIME = new Map([
+  ['image/jpeg', 'jpg'],
+  ['image/jpg', 'jpg'],
+  ['image/png', 'png'],
+  ['image/webp', 'webp']
+]);
 
+// --- Utilidades generales ---
 function normalizar(valor) {
   return String(valor ?? '').trim().normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizarWhatsApp(valor) {
+  const digitos = String(valor ?? '').replace(/\D/g, '');
+  if (/^\d{8}$/.test(digitos)) return '505' + digitos;
+  if (/^\d{10,15}$/.test(digitos)) return digitos;
+  return '';
+}
+
+function limpiarSlug(valor) {
+  return String(valor || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_-]/g, '');
 }
 
 function parseJsonArray(texto) {
@@ -14,9 +39,7 @@ function parseJsonArray(texto) {
   try {
     const parsed = JSON.parse(String(texto || '[]'));
     return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 function resolverFoto(valor, r2PublicUrl) {
@@ -29,18 +52,31 @@ function resolverFoto(valor, r2PublicUrl) {
   return base ? `${base}/${codificada}` : limpia;
 }
 
+function extraerClaveR2(valor, r2PublicUrl) {
+  const s = String(valor || '').trim();
+  if (!s) return '';
+  const base = String(r2PublicUrl || '').trim().replace(/\/+$/, '');
+  if (base && s.startsWith(base + '/')) {
+    return decodeURIComponent(s.slice(base.length + 1));
+  }
+  if (!/^https?:\/\//i.test(s) && s.includes('/')) return s.replace(/^\/+/, '');
+  return '';
+}
+
+function fechaNicaraguaISO() {
+  // GMT-6 (Nicaragua) para conteo exacto de "Visitas hoy" y "Este mes"
+  const ms = Date.now() - 6 * 60 * 60 * 1000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
 function corsHeaders(request, env) {
   const origin = request.headers.get('Origin') || '';
   const permitidos = String(env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
-
+    .split(',').map(s => s.trim()).filter(Boolean);
   let allowOrigin = permitidos[0] || '*';
   if (origin && (permitidos.includes(origin) || origin.endsWith('.revista-oti.pages.dev'))) {
     allowOrigin = origin;
   }
-
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -63,30 +99,164 @@ function jsonResp(datos, status, request, env, extra = {}) {
   });
 }
 
+// --- Criptografía (AES-GCM para contraseñas + HMAC-SHA256 para JWT) ---
+function hexToBytes(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function b64urlEncode(bytes) {
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecode(str) {
+  const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+  return base64ToBytes(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+}
+
+async function encryptPassword(plain, secretHex) {
+  const key = await crypto.subtle.importKey('raw', hexToBytes(secretHex), { name: 'AES-GCM' }, false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plain));
+  return `${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(ct))}`;
+}
+
+async function decryptPassword(encoded, secretHex) {
+  const [ivB64, ctB64] = String(encoded || '').split('.');
+  if (!ivB64 || !ctB64) return '';
+  const key = await crypto.subtle.importKey('raw', hexToBytes(secretHex), { name: 'AES-GCM' }, false, ['decrypt']);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: base64ToBytes(ivB64) },
+    key,
+    base64ToBytes(ctB64)
+  );
+  return new TextDecoder().decode(plainBuf);
+}
+
+async function signJwt(payload, secretHex) {
+  const header = b64urlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
+  const body = b64urlEncode(new TextEncoder().encode(JSON.stringify({
+    ...payload,
+    exp: Math.floor(Date.now() / 1000) + JWT_EXP_SEC
+  })));
+  const data = `${header}.${body}`;
+  const key = await crypto.subtle.importKey('raw', hexToBytes(secretHex), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data));
+  return `${data}.${b64urlEncode(new Uint8Array(sig))}`;
+}
+
+async function verifyJwt(token, secretHex) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const [header, body, sigB64] = parts;
+  const key = await crypto.subtle.importKey('raw', hexToBytes(secretHex), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const ok = await crypto.subtle.verify(
+    'HMAC',
+    key,
+    b64urlDecode(sigB64),
+    new TextEncoder().encode(`${header}.${body}`)
+  );
+  if (!ok) return null;
+  const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body)));
+  if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
+  return payload;
+}
+
+async function autenticar(request, env) {
+  const auth = request.headers.get('Authorization') || '';
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const claims = await verifyJwt(match[1].trim(), env.AUTH_SECRET);
+  if (!claims?.uid) return null;
+  const user = await env.DB.prepare(
+    'SELECT id, whatsapp, role, client_id, activo FROM users WHERE id = ? AND activo = 1 LIMIT 1'
+  ).bind(claims.uid).first();
+  return user || null;
+}
+
+async function purgarCacheCatalogo(slug, request) {
+  try {
+    const clave = new Request(new URL('/__revista_d1_v1__?slug=' + encodeURIComponent(normalizar(slug)), request.url).toString());
+    await caches.default.delete(clave);
+  } catch {}
+}
+
+function categoriasProducto(row) {
+  const c1 = String(row.categoria_1 || '').trim();
+  const c2 = String(row.categoria_2 || '').trim();
+  const res = [];
+  if (c1) res.push(c1);
+  if (c2 && normalizar(c2) !== normalizar(c1)) res.push(c2);
+  if (res.length) return res;
+  return parseJsonArray(row.categorias).map(x => String(x || '').trim()).filter(Boolean).slice(0, 2);
+}
+
+// --- Handlers públicos ---
 async function handleListaClientes(request, env) {
   const { results } = await env.DB.prepare(
     'SELECT nombre, slug FROM clients WHERE activo = 1 ORDER BY nombre ASC'
   ).all();
-
   const clientes = (results || [])
     .filter(c => c && c.slug && c.nombre)
     .map(c => ({ nombre: String(c.nombre).trim(), slug: String(c.slug).trim() }));
-
   return jsonResp({ clientes }, 200, request, env);
 }
 
-async function handleCatalogoCliente(slug, nocache, request, env, ctx) {
+async function handleBrand(slug, request, env) {
+  const c = await env.DB.prepare(
+    'SELECT slug, nombre, color_hex, logo_url, favicon_url, splash_url FROM clients WHERE lower(slug) = ? LIMIT 1'
+  ).bind(slug).first();
+  if (!c) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
+  const r2 = env.R2_PUBLIC_URL || '';
+  return jsonResp({
+    slug: c.slug,
+    nombre: c.nombre,
+    color: c.color_hex || '#77b6d4',
+    logo: resolverFoto(c.logo_url, r2),
+    favicon: resolverFoto(c.favicon_url, r2),
+    splash: resolverFoto(c.splash_url, r2)
+  }, 200, request, env);
+}
+
+async function registrarVisita(env, clientId) {
+  const dia = fechaNicaraguaISO();
+  await env.DB.prepare(
+    `INSERT INTO visits (client_id, dia, total) VALUES (?, ?, 1)
+     ON CONFLICT(client_id, dia) DO UPDATE SET total = total + 1`
+  ).bind(clientId, dia).run();
+}
+
+async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
   const claveCache = new Request(
     new URL('/__revista_d1_v1__?slug=' + encodeURIComponent(slug), request.url).toString()
   );
 
   let guardada = null;
-  try { guardada = await caches.default.match(claveCache); }
-  catch {}
+  try { guardada = await caches.default.match(claveCache); } catch {}
 
   if (!nocache && guardada) {
     const fecha = Number(guardada.headers.get('X-Revista-Fecha'));
+    const cid = guardada.headers.get('X-Revista-Client-Id');
     if (fecha > 0 && Date.now() - fecha < CACHE_TTL_MS) {
+      if (!isPing && cid && ctx?.waitUntil) {
+        ctx.waitUntil(registrarVisita(env, cid).catch(() => {}));
+      }
       return new Response(guardada.body, {
         status: 200,
         headers: {
@@ -104,19 +274,21 @@ async function handleCatalogoCliente(slug, nocache, request, env, ctx) {
   try {
     const cliente = await env.DB.prepare(
       `SELECT id, slug, nombre, color_hex, whatsapp, logo_url, favicon_url, splash_url
-       FROM clients
-       WHERE lower(slug) = ? AND activo = 1
-       LIMIT 1`
+       FROM clients WHERE lower(slug) = ? AND activo = 1 LIMIT 1`
     ).bind(slug).first();
 
     if (!cliente) {
       return jsonResp({ error: 'Catálogo no encontrado o desactivado.' }, 404, request, env);
     }
 
+    if (!isPing && ctx?.waitUntil) {
+      ctx.waitUntil(registrarVisita(env, cliente.id).catch(() => {}));
+    }
+
     const { results: productosRaw } = await env.DB.prepare(
-      `SELECT id, nombre, codigo, categorias, precio, promocion, precio_descuento, fotos
+      `SELECT id, nombre, codigo, categorias, categoria_1, categoria_2, precio, promocion, precio_descuento, fotos
        FROM products
-       WHERE client_id = ? AND activo = 1
+       WHERE client_id = ? AND activo = 1 AND deleted_at IS NULL
        ORDER BY orden DESC, created_at DESC`
     ).bind(cliente.id).all();
 
@@ -132,9 +304,7 @@ async function handleCatalogoCliente(slug, nocache, request, env, ctx) {
         splash: resolverFoto(cliente.splash_url, r2Base)
       },
       productos: (productosRaw || []).map(p => {
-        const categorias = parseJsonArray(p.categorias)
-          .map(c => String(c || '').trim())
-          .filter(Boolean);
+        const categorias = categoriasProducto(p);
         const fotos = parseJsonArray(p.fotos)
           .map(f => resolverFoto(f, r2Base))
           .filter((u, i, arr) => u && arr.indexOf(u) === i);
@@ -158,10 +328,11 @@ async function handleCatalogoCliente(slug, nocache, request, env, ctx) {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'public, max-age=' + CONSERVAR_SEGUNDOS,
-        'X-Revista-Fecha': ahora
+        'X-Revista-Fecha': ahora,
+        'X-Revista-Client-Id': cliente.id
       }
     });
-    if (ctx && typeof ctx.waitUntil === 'function') {
+    if (ctx?.waitUntil) {
       ctx.waitUntil(caches.default.put(claveCache, paraCache.clone()).catch(() => {}));
     }
 
@@ -195,6 +366,568 @@ async function handleCatalogoCliente(slug, nocache, request, env, ctx) {
   }
 }
 
+// --- Auth ---
+async function handleLogin(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const wpp = normalizarWhatsApp(body.whatsapp);
+  const password = String(body.password || '');
+  if (!wpp || !password) {
+    return jsonResp({ error: 'Ingresá tu WhatsApp y contraseña.' }, 400, request, env);
+  }
+
+  const user = await env.DB.prepare(
+    'SELECT id, whatsapp, password_enc, role, client_id, activo FROM users WHERE whatsapp = ? AND activo = 1 LIMIT 1'
+  ).bind(wpp).first();
+
+  if (!user) {
+    return jsonResp({ error: 'WhatsApp o contraseña incorrectos.' }, 401, request, env);
+  }
+
+  const realPass = await decryptPassword(user.password_enc, env.AUTH_SECRET);
+  if (realPass !== password) {
+    return jsonResp({ error: 'WhatsApp o contraseña incorrectos.' }, 401, request, env);
+  }
+
+  const token = await signJwt({ uid: user.id, role: user.role, cid: user.client_id }, env.AUTH_SECRET);
+  let slug = '';
+  if (user.client_id) {
+    const c = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(user.client_id).first();
+    slug = c?.slug || '';
+  }
+  return jsonResp({
+    token,
+    user: { id: user.id, whatsapp: user.whatsapp, role: user.role, client_id: user.client_id, slug }
+  }, 200, request, env);
+}
+
+async function handleCheckWhatsApp(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const wpp = normalizarWhatsApp(body.whatsapp);
+  const supportWhatsapp = env.SUPERADMIN_WHATSAPP || '50581536640';
+  if (!wpp) {
+    return jsonResp({ exists: false, supportWhatsapp }, 200, request, env);
+  }
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.whatsapp, c.nombre AS negocio
+     FROM users u
+     LEFT JOIN clients c ON c.id = u.client_id
+     WHERE u.whatsapp = ? AND u.activo = 1 LIMIT 1`
+  ).bind(wpp).first();
+  if (!row) {
+    return jsonResp({ exists: false, supportWhatsapp }, 200, request, env);
+  }
+  return jsonResp({
+    exists: true,
+    whatsapp: row.whatsapp,
+    negocio: row.negocio || 'Mi tienda',
+    supportWhatsapp
+  }, 200, request, env);
+}
+
+// --- Helper de permiso de tienda ---
+async function resolverTiendaPermitida(user, slugSolicitado, env) {
+  if (user.role === 'superadmin') {
+    if (slugSolicitado) {
+      return await env.DB.prepare('SELECT * FROM clients WHERE lower(slug) = ? LIMIT 1')
+        .bind(normalizar(slugSolicitado)).first();
+    }
+    return await env.DB.prepare('SELECT * FROM clients ORDER BY nombre ASC LIMIT 1').first();
+  }
+  if (!user.client_id) return null;
+  return await env.DB.prepare('SELECT * FROM clients WHERE id = ? LIMIT 1').bind(user.client_id).first();
+}
+
+function mapClientAdmin(c, r2Base) {
+  return {
+    id: c.id,
+    slug: c.slug,
+    nombre: c.nombre,
+    activo: Boolean(c.activo),
+    color_hex: c.color_hex || '#77b6d4',
+    whatsapp: c.whatsapp || '',
+    logo_key: c.logo_url || '',
+    logo_url: resolverFoto(c.logo_url, r2Base),
+    favicon_key: c.favicon_url || '',
+    favicon_url: resolverFoto(c.favicon_url, r2Base),
+    splash_key: c.splash_url || '',
+    splash_url: resolverFoto(c.splash_url, r2Base),
+    categorias_sugeridas: parseJsonArray(c.categorias_sugeridas),
+    enlaces: parseJsonArray(c.enlaces)
+  };
+}
+
+function mapProductAdmin(p, r2Base) {
+  const cats = categoriasProducto(p);
+  const keys = parseJsonArray(p.fotos).map(f => String(f || '').trim()).filter(Boolean);
+  return {
+    id: p.id,
+    client_id: p.client_id,
+    nombre: p.nombre,
+    codigo: p.codigo || '',
+    categoria_1: cats[0] || '',
+    categoria_2: cats[1] || '',
+    precio: p.precio,
+    promocion: Boolean(p.promocion),
+    precio_descuento: p.precio_descuento,
+    tallas: p.tallas || '',
+    colores: p.colores || '',
+    descripcion: p.descripcion || '',
+    fotos: keys.map(k => ({ key: k, url: resolverFoto(k, r2Base) })),
+    activo: Boolean(p.activo),
+    orden: p.orden || 0,
+    deleted_at: p.deleted_at || null,
+    created_at: p.created_at,
+    updated_at: p.updated_at
+  };
+}
+
+// --- Endpoints autenticados de tienda ---
+async function handleBootstrap(user, url, request, env) {
+  const slugParam = url.searchParams.get('slug') || '';
+  const tienda = await resolverTiendaPermitida(user, slugParam, env);
+  if (!tienda) return jsonResp({ error: 'No tenés una tienda asignada.' }, 404, request, env);
+
+  const r2Base = env.R2_PUBLIC_URL || '';
+  const hoy = fechaNicaraguaISO();
+  const mesPrefix = hoy.slice(0, 7) + '%';
+
+  const [prodsRes, trashRes, visHoyRes, visMesRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT * FROM products WHERE client_id = ? AND deleted_at IS NULL ORDER BY orden DESC, created_at DESC`
+    ).bind(tienda.id).all(),
+    env.DB.prepare(
+      `SELECT * FROM products WHERE client_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC`
+    ).bind(tienda.id).all(),
+    env.DB.prepare('SELECT total FROM visits WHERE client_id = ? AND dia = ?').bind(tienda.id, hoy).first(),
+    env.DB.prepare('SELECT COALESCE(SUM(total), 0) AS total FROM visits WHERE client_id = ? AND dia LIKE ?').bind(tienda.id, mesPrefix).first()
+  ]);
+
+  let todasTiendas = [];
+  if (user.role === 'superadmin') {
+    const r = await env.DB.prepare('SELECT id, slug, nombre, activo FROM clients ORDER BY nombre ASC').all();
+    todasTiendas = (r.results || []).map(x => ({ id: x.id, slug: x.slug, nombre: x.nombre, activo: Boolean(x.activo) }));
+  }
+
+  return jsonResp({
+    user: { id: user.id, whatsapp: user.whatsapp, role: user.role },
+    cliente: mapClientAdmin(tienda, r2Base),
+    tiendas: todasTiendas,
+    visitas: {
+      hoy: Number(visHoyRes?.total || 0),
+      mes: Number(visMesRes?.total || 0)
+    },
+    productos: (prodsRes.results || []).map(p => mapProductAdmin(p, r2Base)),
+    papelera: (trashRes.results || []).map(p => mapProductAdmin(p, r2Base))
+  }, 200, request, env);
+}
+
+async function handleCreateProduct(user, request, env) {
+  const body = await request.json().catch(() => ({}));
+  const tienda = await resolverTiendaPermitida(user, body.slug || '', env);
+  if (!tienda) return jsonResp({ error: 'Sin permiso para esta tienda.' }, 403, request, env);
+
+  const nombre = String(body.nombre || '').trim();
+  const cat1 = String(body.categoria_1 || '').trim();
+  const cat2 = String(body.categoria_2 || '').trim();
+  if (!nombre) return jsonResp({ error: 'Escribí el nombre del producto.' }, 400, request, env);
+  if (!cat1) return jsonResp({ error: 'Elegí al menos la Categoría 1.' }, 400, request, env);
+
+  const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
+  const r2Base = env.R2_PUBLIC_URL || '';
+  const fotos = (Array.isArray(body.fotos) ? body.fotos : [])
+    .map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '')
+    .filter(Boolean).slice(0, 3);
+
+  const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : null;
+  const promocion = body.promocion ? 1 : 0;
+  const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
+    ? Number(body.precio_descuento) : null;
+
+  if (promocion && !(descuento > 0)) {
+    return jsonResp({ error: 'Indicá el precio de oferta para activar la promoción.' }, 400, request, env);
+  }
+
+  const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(orden), 0) AS m FROM products WHERE client_id = ?')
+    .bind(tienda.id).first();
+  const orden = Number(maxRow?.m || 0) + 1;
+  const id = 'p_' + crypto.randomUUID().replace(/-/g, '').slice(0, 14);
+
+  await env.DB.prepare(
+    `INSERT INTO products
+      (id, client_id, nombre, codigo, categorias, categoria_1, categoria_2, precio, promocion, precio_descuento, tallas, colores, descripcion, fotos, activo, orden)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id, tienda.id, nombre, String(body.codigo || '').trim(),
+    JSON.stringify(cats), cat1, cats[1] || '',
+    Number.isFinite(precio) ? precio : null,
+    promocion,
+    Number.isFinite(descuento) ? descuento : null,
+    String(body.tallas || '').trim(),
+    String(body.colores || '').trim(),
+    String(body.descripcion || '').trim(),
+    JSON.stringify(fotos),
+    body.activo === false ? 0 : 1,
+    orden
+  ).run();
+
+  await purgarCacheCatalogo(tienda.slug, request);
+  const creado = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
+  return jsonResp({ ok: true, producto: mapProductAdmin(creado, r2Base) }, 201, request, env);
+}
+
+async function handleUpdateProduct(user, prodId, request, env) {
+  const existente = await env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1').bind(prodId).first();
+  if (!existente) return jsonResp({ error: 'Producto no encontrado.' }, 404, request, env);
+  if (user.role !== 'superadmin' && existente.client_id !== user.client_id) {
+    return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
+  }
+  const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(existente.client_id).first();
+  const body = await request.json().catch(() => ({}));
+  const r2Base = env.R2_PUBLIC_URL || '';
+
+  // Toggle rápido de visibilidad (ojito)
+  if (Object.keys(body).length === 1 && typeof body.activo === 'boolean') {
+    await env.DB.prepare("UPDATE products SET activo = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(body.activo ? 1 : 0, prodId).run();
+    if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+    return jsonResp({ ok: true, activo: body.activo }, 200, request, env);
+  }
+
+  const nombre = String(body.nombre ?? existente.nombre).trim();
+  const cat1 = String(body.categoria_1 ?? existente.categoria_1).trim();
+  const cat2 = String(body.categoria_2 ?? existente.categoria_2).trim();
+  if (!nombre) return jsonResp({ error: 'Escribí el nombre del producto.' }, 400, request, env);
+  if (!cat1) return jsonResp({ error: 'Elegí al menos la Categoría 1.' }, 400, request, env);
+
+  const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
+  const fotosNuevas = Array.isArray(body.fotos)
+    ? body.fotos.map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '').filter(Boolean).slice(0, 3)
+    : parseJsonArray(existente.fotos);
+
+  // Enviar fotos quitadas/reemplazadas a trash_photos (se borran de R2 en 7 días)
+  const fotosViejas = parseJsonArray(existente.fotos);
+  for (const vieja of fotosViejas) {
+    if (vieja && !fotosNuevas.includes(vieja)) {
+      const tid = 'tp_' + crypto.randomUUID().replace(/-/g, '').slice(0, 14);
+      await env.DB.prepare(
+        'INSERT INTO trash_photos (id, client_id, product_id, r2_key) VALUES (?, ?, ?, ?)'
+      ).bind(tid, existente.client_id, prodId, vieja).run();
+    }
+  }
+
+  const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : null;
+  const promocion = body.promocion ? 1 : 0;
+  const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
+    ? Number(body.precio_descuento) : null;
+  if (promocion && !(descuento > 0)) {
+    return jsonResp({ error: 'Indicá el precio de oferta para activar la promoción.' }, 400, request, env);
+  }
+
+  await env.DB.prepare(
+    `UPDATE products SET
+      nombre = ?, codigo = ?, categorias = ?, categoria_1 = ?, categoria_2 = ?,
+      precio = ?, promocion = ?, precio_descuento = ?,
+      tallas = ?, colores = ?, descripcion = ?, fotos = ?,
+      activo = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).bind(
+    nombre,
+    String(body.codigo ?? existente.codigo).trim(),
+    JSON.stringify(cats),
+    cat1,
+    cats[1] || '',
+    Number.isFinite(precio) ? precio : null,
+    promocion,
+    Number.isFinite(descuento) ? descuento : null,
+    String(body.tallas ?? existente.tallas).trim(),
+    String(body.colores ?? existente.colores).trim(),
+    String(body.descripcion ?? existente.descripcion).trim(),
+    JSON.stringify(fotosNuevas),
+    body.activo === false ? 0 : 1,
+    prodId
+  ).run();
+
+  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  const actualizado = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(prodId).first();
+  return jsonResp({ ok: true, producto: mapProductAdmin(actualizado, r2Base) }, 200, request, env);
+}
+
+async function handleSoftDeleteProduct(user, prodId, request, env) {
+  const existente = await env.DB.prepare('SELECT id, client_id FROM products WHERE id = ? LIMIT 1').bind(prodId).first();
+  if (!existente) return jsonResp({ error: 'Producto no encontrado.' }, 404, request, env);
+  if (user.role !== 'superadmin' && existente.client_id !== user.client_id) {
+    return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
+  }
+  const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(existente.client_id).first();
+  await env.DB.prepare("UPDATE products SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
+    .bind(prodId).run();
+  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  return jsonResp({ ok: true }, 200, request, env);
+}
+
+async function handleRestoreProduct(user, prodId, request, env) {
+  const existente = await env.DB.prepare('SELECT id, client_id FROM products WHERE id = ? LIMIT 1').bind(prodId).first();
+  if (!existente) return jsonResp({ error: 'Producto no encontrado.' }, 404, request, env);
+  if (user.role !== 'superadmin' && existente.client_id !== user.client_id) {
+    return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
+  }
+  const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(existente.client_id).first();
+  await env.DB.prepare("UPDATE products SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ?")
+    .bind(prodId).run();
+  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  return jsonResp({ ok: true }, 200, request, env);
+}
+
+async function handleUpload(user, request, env) {
+  const form = await request.formData();
+  const slugInput = limpiarSlug(form.get('slug'));
+  const kind = String(form.get('kind') || 'product');
+  const file = form.get('file');
+  if (!file || typeof file.arrayBuffer !== 'function') {
+    return jsonResp({ error: 'No se recibió ninguna imagen.' }, 400, request, env);
+  }
+
+  const tienda = await resolverTiendaPermitida(user, slugInput, env);
+  if (!tienda) return jsonResp({ error: 'Sin permiso para esta tienda.' }, 403, request, env);
+
+  const mime = (file.type || 'image/jpeg').toLowerCase().split(';')[0].trim();
+  const ext = ALLOWED_MIME.get(mime);
+  if (!ext) return jsonResp({ error: 'Formato no permitido. Usá JPG o PNG.' }, 400, request, env);
+
+  const buffer = await file.arrayBuffer();
+  if (!buffer.byteLength || buffer.byteLength > MAX_UPLOAD_BYTES) {
+    return jsonResp({ error: 'Imagen vacía o mayor a 8 MB.' }, 413, request, env);
+  }
+
+  const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+  const prefijo = ['logo', 'favicon', 'splash'].includes(kind) ? `brand-${kind}-${Date.now()}` : `${Date.now()}-${rand}`;
+  const finalExt = kind === 'product' ? 'jpg' : ext;
+  const key = `${tienda.slug}/${prefijo}.${finalExt}`;
+
+  await env.FOTOS.put(key, buffer, {
+    httpMetadata: {
+      contentType: finalExt === 'jpg' ? 'image/jpeg' : mime,
+      cacheControl: 'public, max-age=31536000, immutable'
+    }
+  });
+
+  return jsonResp({
+    ok: true,
+    key,
+    url: resolverFoto(key, env.R2_PUBLIC_URL || ''),
+    size: buffer.byteLength
+  }, 200, request, env);
+}
+
+async function handleUpdateSettings(user, request, env) {
+  const body = await request.json().catch(() => ({}));
+  const tienda = await resolverTiendaPermitida(user, body.slug || '', env);
+  if (!tienda) return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
+
+  const r2Base = env.R2_PUBLIC_URL || '';
+  const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '').trim())
+    ? String(body.color_hex).trim() : tienda.color_hex;
+  const whatsapp = body.whatsapp !== undefined ? normalizarWhatsApp(body.whatsapp) : tienda.whatsapp;
+  const logoKey = body.logo_key !== undefined ? String(body.logo_key || '').trim() : tienda.logo_url;
+  const faviconKey = body.favicon_key !== undefined ? String(body.favicon_key || '').trim() : tienda.favicon_url;
+  const splashKey = body.splash_key !== undefined ? String(body.splash_key || '').trim() : tienda.splash_url;
+  const cats = Array.isArray(body.categorias_sugeridas)
+    ? JSON.stringify(body.categorias_sugeridas.map(c => String(c || '').trim()).filter(Boolean))
+    : tienda.categorias_sugeridas;
+
+  await env.DB.prepare(
+    `UPDATE clients SET
+      color_hex = ?, whatsapp = ?, logo_url = ?, favicon_url = ?, splash_url = ?,
+      categorias_sugeridas = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).bind(color, whatsapp, logoKey, faviconKey, splashKey, cats, tienda.id).run();
+
+  await purgarCacheCatalogo(tienda.slug, request);
+  const actualizada = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(tienda.id).first();
+  return jsonResp({ ok: true, cliente: mapClientAdmin(actualizada, r2Base) }, 200, request, env);
+}
+
+// --- Super Admin ---
+async function handleSuperListClients(request, env) {
+  const mesPrefix = fechaNicaraguaISO().slice(0, 7) + '%';
+  const { results } = await env.DB.prepare(
+    `SELECT c.*,
+       (SELECT COUNT(*) FROM products p WHERE p.client_id = c.id AND p.deleted_at IS NULL) AS total_productos,
+       (SELECT COALESCE(SUM(v.total), 0) FROM visits v WHERE v.client_id = c.id AND v.dia LIKE ?) AS visitas_mes
+     FROM clients c
+     ORDER BY c.nombre ASC`
+  ).bind(mesPrefix).all();
+
+  const { results: usersRows } = await env.DB.prepare(
+    "SELECT id, whatsapp, password_enc, client_id, activo FROM users WHERE role = 'client'"
+  ).all();
+
+  const userByClient = new Map();
+  for (const u of (usersRows || [])) {
+    const pass = await decryptPassword(u.password_enc, env.AUTH_SECRET).catch(() => '');
+    userByClient.set(u.client_id, { id: u.id, whatsapp: u.whatsapp, password: pass, activo: Boolean(u.activo) });
+  }
+
+  const r2Base = env.R2_PUBLIC_URL || '';
+  const tiendas = (results || []).map(c => ({
+    ...mapClientAdmin(c, r2Base),
+    total_productos: Number(c.total_productos || 0),
+    visitas_mes: Number(c.visitas_mes || 0),
+    acceso: userByClient.get(c.id) || null
+  }));
+  return jsonResp({ tiendas }, 200, request, env);
+}
+
+async function handleSuperCreateClient(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const nombre = String(body.nombre || '').trim();
+  const slug = limpiarSlug(body.slug || nombre);
+  const wpp = normalizarWhatsApp(body.whatsapp);
+  const password = String(body.password || '').trim();
+  const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : '#77b6d4';
+
+  if (!nombre || !slug) return jsonResp({ error: 'Nombre y enlace (slug) son obligatorios.' }, 400, request, env);
+  if (!wpp) return jsonResp({ error: 'Ingresá un número de WhatsApp válido.' }, 400, request, env);
+  if (password.length < 4) return jsonResp({ error: 'La contraseña debe tener al menos 4 caracteres.' }, 400, request, env);
+
+  const clientId = 'client_' + slug + '_' + crypto.randomUUID().replace(/-/g, '').slice(0, 6);
+  const userId = 'user_' + slug + '_' + crypto.randomUUID().replace(/-/g, '').slice(0, 6);
+  const passEnc = await encryptPassword(password, env.AUTH_SECRET);
+
+  try {
+    await env.DB.prepare(
+      `INSERT INTO clients (id, slug, nombre, activo, color_hex, whatsapp, categorias_sugeridas)
+       VALUES (?, ?, ?, 1, ?, ?, ?)`
+    ).bind(clientId, slug, nombre, color, wpp, JSON.stringify(['General'])).run();
+
+    await env.DB.prepare(
+      `INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo)
+       VALUES (?, ?, ?, 'client', ?, 1)`
+    ).bind(userId, wpp, passEnc, clientId).run();
+  } catch (e) {
+    return jsonResp({ error: 'Ese enlace (slug) o número de WhatsApp ya está registrado.' }, 409, request, env);
+  }
+
+  return jsonResp({ ok: true, id: clientId, slug }, 201, request, env);
+}
+
+async function handleSuperUpdateClient(clientId, request, env) {
+  const c = await env.DB.prepare('SELECT * FROM clients WHERE id = ? LIMIT 1').bind(clientId).first();
+  if (!c) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
+  const body = await request.json().catch(() => ({}));
+
+  const nombre = String(body.nombre ?? c.nombre).trim();
+  const activo = body.activo === undefined ? c.activo : (body.activo ? 1 : 0);
+  const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : c.color_hex;
+
+  await env.DB.prepare(
+    "UPDATE clients SET nombre = ?, activo = ?, color_hex = ?, updated_at = datetime('now') WHERE id = ?"
+  ).bind(nombre, activo, color, clientId).run();
+
+  if (body.login_whatsapp !== undefined || body.password) {
+    const existingUser = await env.DB.prepare(
+      "SELECT * FROM users WHERE client_id = ? AND role = 'client' LIMIT 1"
+    ).bind(clientId).first();
+    const newWpp = body.login_whatsapp ? normalizarWhatsApp(body.login_whatsapp) : (existingUser?.whatsapp || '');
+    const newPassEnc = body.password ? await encryptPassword(String(body.password), env.AUTH_SECRET) : existingUser?.password_enc;
+
+    if (existingUser && newWpp && newPassEnc) {
+      await env.DB.prepare(
+        "UPDATE users SET whatsapp = ?, password_enc = ?, activo = ?, updated_at = datetime('now') WHERE id = ?"
+      ).bind(newWpp, newPassEnc, activo, existingUser.id).run();
+    } else if (!existingUser && newWpp && newPassEnc) {
+      const uid = 'user_' + crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+      await env.DB.prepare(
+        "INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo) VALUES (?, ?, ?, 'client', ?, 1)"
+      ).bind(uid, newWpp, newPassEnc, clientId).run();
+    }
+  }
+
+  await purgarCacheCatalogo(c.slug, request);
+  return jsonResp({ ok: true }, 200, request, env);
+}
+
+async function generarRespaldoJSON(env) {
+  const [clients, users, products, visits] = await Promise.all([
+    env.DB.prepare('SELECT * FROM clients').all(),
+    env.DB.prepare('SELECT id, whatsapp, role, client_id, activo, created_at FROM users').all(),
+    env.DB.prepare('SELECT * FROM products').all(),
+    env.DB.prepare('SELECT * FROM visits').all()
+  ]);
+  return JSON.stringify({
+    fecha: new Date().toISOString(),
+    clients: clients.results || [],
+    users: users.results || [],
+    products: products.results || [],
+    visits: visits.results || []
+  }, null, 2);
+}
+
+async function handleSuperBackup(request, env) {
+  const contenido = await generarRespaldoJSON(env);
+  const dia = fechaNicaraguaISO();
+  return new Response(contenido, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="revista-respaldo-${dia}.json"`,
+      'Cache-Control': 'no-store',
+      ...corsHeaders(request, env)
+    }
+  });
+}
+
+// --- Cron diario: Respaldo en R2 + Limpieza Papelera (7 días) + Limpieza Visitas (90 días) ---
+async function ejecutarMantenimientoDiario(env) {
+  const dia = fechaNicaraguaISO();
+
+  // 1. Respaldo diario en R2 (_backups/YYYY-MM-DD.json)
+  try {
+    const backup = await generarRespaldoJSON(env);
+    await env.FOTOS.put(`_backups/${dia}.json`, backup, {
+      httpMetadata: { contentType: 'application/json; charset=utf-8' }
+    });
+    // Mantener solo los últimos 30 respaldos
+    const listado = await env.FOTOS.list({ prefix: '_backups/' });
+    const objetos = (listado.objects || []).sort((a, b) => b.key.localeCompare(a.key));
+    for (const viejo of objetos.slice(30)) {
+      await env.FOTOS.delete(viejo.key).catch(() => {});
+    }
+  } catch (e) { console.error('Cron backup error:', String(e)); }
+
+  // 2. Eliminar definitivamente productos en Papelera > 7 días y sus fotos en R2
+  try {
+    const { results: vencidos } = await env.DB.prepare(
+      "SELECT id, fotos FROM products WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-7 days')"
+    ).all();
+    for (const p of (vencidos || [])) {
+      for (const key of parseJsonArray(p.fotos)) {
+        if (key && !/^https?:\/\//i.test(key)) {
+          await env.FOTOS.delete(key).catch(() => {});
+        }
+      }
+      await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(p.id).run();
+    }
+  } catch (e) { console.error('Cron products purge error:', String(e)); }
+
+  // 3. Eliminar fotos sueltas en trash_photos > 7 días
+  try {
+    const { results: fotosVencidas } = await env.DB.prepare(
+      "SELECT id, r2_key FROM trash_photos WHERE deleted_at < datetime('now', '-7 days')"
+    ).all();
+    for (const f of (fotosVencidas || [])) {
+      if (f.r2_key) await env.FOTOS.delete(f.r2_key).catch(() => {});
+      await env.DB.prepare('DELETE FROM trash_photos WHERE id = ?').bind(f.id).run();
+    }
+  } catch (e) { console.error('Cron trash_photos purge error:', String(e)); }
+
+  // 4. Eliminar visitas con más de 90 días
+  try {
+    await env.DB.prepare("DELETE FROM visits WHERE dia < date('now', '-90 days')").run();
+  } catch (e) { console.error('Cron visits purge error:', String(e)); }
+}
+
+// --- Router principal ---
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
@@ -203,23 +936,69 @@ export default {
 
     try {
       const url = new URL(request.url);
-      if (url.pathname === '/api/health') {
-        return jsonResp({ ok: true }, 200, request, env);
-      }
+      const path = url.pathname;
+      const method = request.method;
 
-      if (url.pathname === '/api/catalog' && request.method === 'GET') {
+      // Públicos
+      if (path === '/api/health') return jsonResp({ ok: true }, 200, request, env);
+      if (path === '/api/brand' && method === 'GET') {
+        return await handleBrand(normalizar(url.searchParams.get('slug') || ''), request, env);
+      }
+      if (path === '/api/catalog' && method === 'GET') {
         const slug = normalizar(url.searchParams.get('cliente') || '');
         const nocache = url.searchParams.get('nocache') === '1';
-        if (!slug) {
-          return await handleListaClientes(request, env);
+        const isPing = url.searchParams.get('ping') === '1';
+        if (!slug) return await handleListaClientes(request, env);
+        return await handleCatalogoCliente(slug, nocache, isPing, request, env, ctx);
+      }
+      if (path === '/api/auth/login' && method === 'POST') return await handleLogin(request, env);
+      if (path === '/api/auth/check-whatsapp' && method === 'POST') return await handleCheckWhatsApp(request, env);
+
+      // Autenticados (Admin / Clienta / Super Admin)
+      if (path.startsWith('/api/admin/') || path.startsWith('/api/super/')) {
+        const user = await autenticar(request, env);
+        if (!user) return jsonResp({ error: 'Sesión expirada. Volvé a iniciar sesión.' }, 401, request, env);
+
+        if (path === '/api/admin/bootstrap' && method === 'GET') return await handleBootstrap(user, url, request, env);
+        if (path === '/api/admin/products' && method === 'POST') return await handleCreateProduct(user, request, env);
+        if (path === '/api/admin/upload' && method === 'POST') return await handleUpload(user, request, env);
+        if (path === '/api/admin/settings' && method === 'PATCH') return await handleUpdateSettings(user, request, env);
+
+        const matchRestore = path.match(/^\/api\/admin\/products\/([^/]+)\/restore$/);
+        if (matchRestore && method === 'POST') {
+          return await handleRestoreProduct(user, decodeURIComponent(matchRestore[1]), request, env);
         }
-        return await handleCatalogoCliente(slug, nocache, request, env, ctx);
+        const matchProd = path.match(/^\/api\/admin\/products\/([^/]+)$/);
+        if (matchProd && method === 'PATCH') {
+          return await handleUpdateProduct(user, decodeURIComponent(matchProd[1]), request, env);
+        }
+        if (matchProd && method === 'DELETE') {
+          return await handleSoftDeleteProduct(user, decodeURIComponent(matchProd[1]), request, env);
+        }
+
+        // Solo Super Admin
+        if (path.startsWith('/api/super/')) {
+          if (user.role !== 'superadmin') {
+            return jsonResp({ error: 'Acceso solo para Super Admin.' }, 403, request, env);
+          }
+          if (path === '/api/super/clients' && method === 'GET') return await handleSuperListClients(request, env);
+          if (path === '/api/super/clients' && method === 'POST') return await handleSuperCreateClient(request, env);
+          if (path === '/api/super/backup' && method === 'GET') return await handleSuperBackup(request, env);
+          const matchClient = path.match(/^\/api\/super\/clients\/([^/]+)$/);
+          if (matchClient && method === 'PATCH') {
+            return await handleSuperUpdateClient(decodeURIComponent(matchClient[1]), request, env);
+          }
+        }
       }
 
       return jsonResp({ error: 'Ruta no encontrada.' }, 404, request, env);
     } catch (error) {
       console.error('REVISTA API error:', String(error));
-      return jsonResp({ error: 'Error interno al consultar los datos.' }, 502, request, env);
+      return jsonResp({ error: 'Error interno al procesar la solicitud.' }, 502, request, env);
     }
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(ejecutarMantenimientoDiario(env));
   }
 };

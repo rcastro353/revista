@@ -12,6 +12,10 @@ database_id = "b9ee1598-0323-4a71-a775-9991acffea5b"
 binding = "FOTOS"
 bucket_name = "revista-fotos"
 
+[triggers]
+crons = ["0 9 * * *"]
+
 [vars]
 R2_PUBLIC_URL = "https://pub-5574035ebf124e57853d96bab96c4f85.r2.dev"
 ALLOWED_ORIGINS = "https://revista-oti.pages.dev,http://localhost:8788,http://127.0.0.1:8788"
+SUPERADMIN_WHATSAPP = "50581536640"

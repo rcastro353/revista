@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#77b6d4">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="REVISTA">
+  <meta name="description" content="Panel móvil para administrar tu catálogo REVISTA">
+  <title>REVISTA · Control</title>
+  <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
+  <link id="faviconLink" rel="icon" type="image/svg+xml" href="/admin/icon.svg">
+  <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon.svg">
+  <link rel="stylesheet" href="/admin/admin.css?v=20261127-01">
+  <script src="/admin/admin.js?v=20261127-01" defer></script>
+</head>
+<body>
+  <!-- Banner sin internet (solo con internet) -->
+  <div id="bannerOffline" class="banner-offline oculto" role="alert">
+    Sin conexión a internet. Reconectá para ver y guardar cambios.
+  </div>
+
+  <!-- Pantalla de carga personalizada (Splash) -->
+  <section id="vistaSplash" class="pantalla-splash">
+    <img id="splashImg" class="splash-img oculto" alt="">
+    <div id="splashSpinner" class="spinner" aria-hidden="true"></div>
+    <p id="splashTexto" class="texto-suave">Cargando…</p>
+  </section>
+
+  <!-- Pantalla de Login (WhatsApp + contraseña) -->
+  <section id="vistaLogin" class="pantalla-centrada oculto">
+    <div class="tarjeta-login">
+      <div class="login-marca">
+        <img id="loginLogo" src="/admin/icon.svg" alt="" width="76" height="76" class="login-logo">
+        <h1 id="loginTitulo">REVISTA Control</h1>
+        <p class="texto-suave">Ingresá con el WhatsApp de tu tienda</p>
+      </div>
+      <form id="formLogin" class="form-vertical" novalidate>
+        <label class="campo">
+          <span>WhatsApp</span>
+          <input id="loginWhatsapp" type="tel" inputmode="tel" autocomplete="username" required placeholder="Ej: 7718 4766">
+        </label>
+        <label class="campo">
+          <span>Contraseña</span>
+          <div class="input-pass-wrap">
+            <input id="loginPassword" type="password" autocomplete="current-password" required placeholder="••••••••">
+            <button id="btnToggleLoginPass" type="button" class="btn-pass-ojo" aria-label="Mostrar u ocultar contraseña">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </label>
+        <p id="loginError" class="alerta-error oculto" role="alert"></p>
+        <button id="btnLogin" type="submit" class="btn-primario btn-bloque">Entrar</button>
+        <button id="btnAbrirOlvide" type="button" class="btn-link-suave">¿Olvidaste tu contraseña?</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Modal ¿Olvidaste tu contraseña? -->
+  <div id="modalOlvide" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="tituloOlvide">
+    <div class="modal-dialogo">
+      <div class="modal-dialogo-head">
+        <h2 id="tituloOlvide">Recuperar contraseña</h2>
+        <button id="btnCerrarOlvide" type="button" class="btn-cerrar-x" aria-label="Cerrar">×</button>
+      </div>
+      <form id="formOlvide" class="form-vertical" novalidate>
+        <p class="texto-suave">Ingresá el WhatsApp de tu tienda para solicitar el reinicio.</p>
+        <label class="campo">
+          <span>WhatsApp de la tienda</span>
+          <input id="olvideWhatsapp" type="tel" inputmode="tel" required placeholder="Ej: 7718 4766">
+        </label>
+        <div id="olvideNoEncontrado" class="bloque-no-registrado oculto">
+          <p>Tu WhatsApp no está registrado, prueba con el de tu emprendimiento.</p>
+          <a id="btnContactanosWpp" class="btn-wpp btn-bloque" href="https://wa.me/50581536640" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.55L3 21l1.95-5.6A8.5 8.5 0 1 1 21 11.5Z"/></svg>
+            Contáctanos
+          </a>
+        </div>
+        <button id="btnVerificarOlvide" type="submit" class="btn-primario btn-bloque">Continuar</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Aplicación principal -->
+  <div id="vistaApp" class="app-shell oculto">
+    <!-- Barra superior estilo AppSheet / Focuz -->
+    <header class="topbar">
+      <div class="topbar-izq">
+        <button id="btnMenu" type="button" class="btn-icono-limpio" aria-label="Abrir menú">
+          <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <img id="appLogo" class="topbar-logo oculto" alt="" width="34" height="34">
+        <h1 id="appTitulo">Catálogo</h1>
+      </div>
+      <div class="topbar-acciones">
+        <button id="btnToggleBuscar" type="button" class="btn-icono-limpio" aria-label="Buscar" title="Buscar">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/></svg>
+        </button>
+        <button id="btnToggleSeleccion" type="button" class="btn-icono-limpio" aria-label="Selección múltiple" title="Seleccionar varios">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m9 12 2 2 4-4"/></svg>
+        </button>
+        <button id="btnRefrescar" type="button" class="btn-icono-limpio" aria-label="Actualizar" title="Actualizar">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Barra contextual de selección múltiple -->
+    <div id="barraSeleccion" class="barra-seleccion oculto">
+      <span id="textoSeleccion">0 seleccionados</span>
+      <div class="barra-seleccion-btns">
+        <button id="btnCancelarSeleccion" type="button" class="btn-texto">Cancelar</button>
+        <button id="btnBorrarSeleccion" type="button" class="btn-peligro-compacto">Enviar a papelera</button>
+      </div>
+    </div>
+
+    <!-- Menú lateral (Drawer) -->
+    <div id="drawerOverlay" class="drawer-overlay oculto">
+      <aside class="drawer" aria-label="Menú lateral">
+        <div class="drawer-head">
+          <img id="drawerLogo" class="drawer-logo oculto" alt="" width="48" height="48">
+          <div class="drawer-head-info">
+            <strong id="drawerNombreTienda">Mi Tienda</strong>
+            <span id="drawerEstadoOnline" class="estado-pill cargando">● Verificando…</span>
+          </div>
+          <button id="btnCerrarDrawer" type="button" class="btn-cerrar-x" aria-label="Cerrar menú">×</button>
+        </div>
+
+        <!-- Selector de tienda (solo visible para Super Admin) -->
+        <div id="drawerSelectorWrap" class="drawer-selector-wrap oculto">
+          <label class="campo-mini">
+            <span>Tienda activa</span>
+            <select id="drawerSelectorTienda"></select>
+          </label>
+        </div>
+
+        <!-- Visitas hoy y mes -->
+        <div class="drawer-stats">
+          <div class="stat-box">
+            <span class="stat-label">Visitas hoy</span>
+            <strong id="statHoy" class="stat-num">0</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Este mes</span>
+            <strong id="statMes" class="stat-num">0</strong>
+          </div>
+        </div>
+
+        <!-- Enlace rápido del catálogo + copiar al portapapeles -->
+        <div class="drawer-link-row">
+          <a id="drawerAbrirWeb" class="drawer-link-url" href="/" target="_blank" rel="noopener noreferrer">Abrir catálogo ↗</a>
+          <button id="btnCopiarEnlaceDrawer" type="button" class="btn-copiar-icono" title="Copiar enlace del catálogo" aria-label="Copiar enlace del catálogo">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+        </div>
+
+        <nav class="drawer-nav">
+          <button type="button" class="drawer-item activo" data-seccion="catalogo">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>Catálogo</span>
+            <span id="badgeCountCatalogo" class="drawer-badge">0</span>
+          </button>
+          <button type="button" class="drawer-item" data-seccion="papelera">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+            <span>Papelera (7 días)</span>
+            <span id="badgeCountPapelera" class="drawer-badge">0</span>
+          </button>
+          <button type="button" class="drawer-item" data-seccion="config">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
+            <span>Configuración</span>
+          </button>
+          <button id="btnNavSuper" type="button" class="drawer-item oculto" data-seccion="super">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5 2 7L12 16l-6.5 4.5 2-7L2 9h7z"/></svg>
+            <span>Super Admin</span>
+          </button>
+        </nav>
+
+        <div class="drawer-footer">
+          <span id="drawerWppUsuario" class="etiqueta-suave"></span>
+          <button id="btnCerrarSesion" type="button" class="btn-peligro-suave btn-bloque">Cerrar sesión</button>
+        </div>
+      </aside>
+    </div>
+
+    <!-- SECCIÓN 1: CATÁLOGO -->
+    <main id="secCatalogo" class="contenido-principal">
+      <div id="wrapBuscador" class="barra-busqueda-wrap oculto">
+        <div class="barra-busqueda">
+          <svg class="icono-buscar" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="inputBuscar" type="search" placeholder="Buscar por nombre o código…" autocomplete="off">
+          <button id="btnLimpiarBuscar" type="button" class="btn-limpiar oculto" aria-label="Limpiar">×</button>
+        </div>
+      </div>
+
+      <div id="barraCategorias" class="chips-categorias" role="tablist" aria-label="Filtrar por categoría"></div>
+
+      <div id="listaProductos" class="lista-productos" aria-live="polite"></div>
+
+      <button id="btnNuevoProducto" type="button" class="fab" aria-label="Agregar producto">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </main>
+
+    <!-- SECCIÓN 2: PAPELERA (7 DÍAS) -->
+    <main id="secPapelera" class="contenido-principal oculto">
+      <div class="seccion-pad">
+        <p class="aviso-suave">Los productos eliminados se conservan aquí <strong>7 días</strong> antes de borrarse definitivamente junto con sus fotos.</p>
+        <div id="listaPapelera" class="lista-papelera"></div>
+      </div>
+    </main>
+
+    <!-- SECCIÓN 3: CONFIGURACIÓN DE TIENDA -->
+    <main id="secConfig" class="contenido-principal oculto">
+      <form id="formConfig" class="seccion-pad form-vertical" novalidate>
+        <div class="card-seccion">
+          <h3>Datos del catálogo</h3>
+          <label class="campo">
+            <span>WhatsApp público (el botón verde del catálogo)</span>
+            <input id="cfgWhatsapp" type="tel" inputmode="tel" placeholder="Ej: 7718 4766">
+          </label>
+          <label class="campo">
+            <span>Color principal de tu marca</span>
+            <div class="color-row">
+              <input id="cfgColorPicker" type="color" value="#77b6d4" class="color-swatch">
+              <input id="cfgColorHex" type="text" value="#77b6d4" maxlength="7" placeholder="#77b6d4">
+            </div>
+          </label>
+        </div>
+
+        <div class="card-seccion">
+          <h3>Identidad visual (tu app y catálogo)</h3>
+          <div class="grid-marca-assets">
+            <div class="asset-box" data-kind="logo">
+              <span class="asset-titulo">Logo</span>
+              <img id="prevLogo" class="asset-prev oculto" alt="Logo">
+              <span id="phLogo" class="asset-ph">Subir logo</span>
+            </div>
+            <div class="asset-box" data-kind="favicon">
+              <span class="asset-titulo">Ícono (Favicon)</span>
+              <img id="prevFavicon" class="asset-prev oculto" alt="Favicon">
+              <span id="phFavicon" class="asset-ph">Subir ícono</span>
+            </div>
+            <div class="asset-box" data-kind="splash">
+              <span class="asset-titulo">Pantalla de carga</span>
+              <img id="prevSplash" class="asset-prev oculto" alt="Pantalla de carga">
+              <span id="phSplash" class="asset-ph">Subir imagen</span>
+            </div>
+          </div>
+          <input id="inputAssetArchivo" type="file" accept="image/*" class="oculto">
+        </div>
+
+        <button id="btnGuardarConfig" type="submit" class="btn-primario btn-bloque">Guardar configuración</button>
+      </form>
+    </main>
+
+    <!-- SECCIÓN 4: SUPER ADMIN -->
+    <main id="secSuper" class="contenido-principal oculto">
+      <div class="seccion-pad form-vertical">
+        <div class="super-header-row">
+          <h2>Todas las tiendas</h2>
+          <div class="super-actions">
+            <button id="btnDescargarRespaldo" type="button" class="btn-secundario btn-compacto">Respaldo JSON</button>
+            <button id="btnNuevaTienda" type="button" class="btn-primario btn-compacto">+ Nueva tienda</button>
+          </div>
+        </div>
+        <div id="listaTiendasSuper" class="lista-tiendas-super"></div>
+      </div>
+    </main>
+
+    <!-- Barra inferior limpia -->
+    <nav class="tabbar" aria-label="Navegación principal">
+      <button type="button" class="tabbar-btn activo" data-seccion="catalogo">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Catálogo</span>
+      </button>
+      <button type="button" class="tabbar-btn" data-seccion="config">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
+        <span>Config</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal Crear / Editar Producto -->
+  <div id="modalProducto" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="modalTitulo">
+    <div class="modal-sheet">
+      <header class="modal-header">
+        <h2 id="modalTitulo">Nuevo producto</h2>
+        <button id="btnCerrarModalX" type="button" class="btn-cerrar-x" aria-label="Cerrar">×</button>
+      </header>
+
+      <form id="formProducto" class="modal-body" novalidate>
+        <input id="prodId" type="hidden">
+
+        <div class="bloque-campo">
+          <div class="bloque-cabecera">
+            <span class="label-titulo">Fotos (JPG alta calidad)</span>
+            <span class="texto-ayuda">Hasta 3 fotos</span>
+          </div>
+          <div id="gridFotos" class="grid-fotos"></div>
+          <input id="inputFotoArchivo" type="file" accept="image/*" class="oculto">
+        </div>
+
+        <label class="campo">
+          <span>Nombre del producto *</span>
+          <input id="prodNombre" type="text" required placeholder="Ej: BLUSA SOHO" autocomplete="off">
+        </label>
+
+        <div class="fila-dos">
+          <label class="campo">
+            <span>Precio (C$)</span>
+            <input id="prodPrecio" type="number" inputmode="decimal" step="any" min="0" placeholder="350">
+          </label>
+          <label class="campo">
+            <span>Código</span>
+            <input id="prodCodigo" type="text" placeholder="Ej: 7483" autocomplete="off">
+          </label>
+        </div>
+
+        <!-- Categoría 1 (obligatoria) y Categoría 2 (opcional) -->
+        <div class="bloque-campo">
+          <div class="bloque-cabecera">
+            <span class="label-titulo">Categoría 1 * (obligatoria)</span>
+          </div>
+          <div id="pickerCat1" class="picker-categorias"></div>
+        </div>
+
+        <div class="bloque-campo">
+          <div class="bloque-cabecera">
+            <span class="label-titulo">Categoría 2 (opcional)</span>
+            <button id="btnQuitarCat2" type="button" class="btn-link-mini oculto">Quitar 2da</button>
+          </div>
+          <div id="pickerCat2" class="picker-categorias"></div>
+          <div class="nueva-cat-row">
+            <input id="inputNuevaCategoria" type="text" placeholder="Crear categoría nueva…" autocomplete="off">
+            <button id="btnAgregarCategoria" type="button" class="btn-secundario btn-compacto">+ Añadir</button>
+          </div>
+        </div>
+
+        <div class="bloque-promo">
+          <label class="switch-fila">
+            <div>
+              <span class="label-titulo">🔥 En promoción</span>
+              <span class="texto-ayuda">Muestra precio tachado y aparece en Promociones</span>
+            </div>
+            <input id="prodPromocion" type="checkbox" class="switch-input">
+            <span class="switch-visual" aria-hidden="true"></span>
+          </label>
+          <label id="campoDescuento" class="campo oculto">
+            <span>Precio de oferta (C$)</span>
+            <input id="prodDescuento" type="number" inputmode="decimal" step="any" min="0" placeholder="200">
+          </label>
+        </div>
+
+        <details id="detallesOpcionales" class="acordeon">
+          <summary>Detalles opcionales (tallas, colores, descripción)</summary>
+          <div class="acordeon-contenido">
+            <div class="fila-dos">
+              <label class="campo">
+                <span>Tallas</span>
+                <input id="prodTallas" type="text" placeholder="S, M, L">
+              </label>
+              <label class="campo">
+                <span>Colores</span>
+                <input id="prodColores" type="text" placeholder="Negro, Blanco">
+              </label>
+            </div>
+            <label class="campo">
+              <span>Descripción</span>
+              <textarea id="prodDescripcion" rows="2" placeholder="Notas adicionales…"></textarea>
+            </label>
+          </div>
+        </details>
+
+        <p id="formError" class="alerta-error oculto" role="alert"></p>
+      </form>
+
+      <footer class="modal-footer">
+        <button id="btnCancelarModal" type="button" class="btn-secundario">Cancelar</button>
+        <button id="btnGuardarProducto" type="submit" form="formProducto" class="btn-primario">Guardar</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Modal Super Admin: Crear / Editar Tienda -->
+  <div id="modalTienda" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="tituloModalTienda">
+    <div class="modal-dialogo">
+      <div class="modal-dialogo-head">
+        <h2 id="tituloModalTienda">Nueva tienda</h2>
+        <button id="btnCerrarModalTienda" type="button" class="btn-cerrar-x" aria-label="Cerrar">×</button>
+      </div>
+      <form id="formTienda" class="form-vertical" novalidate>
+        <input id="tiendaId" type="hidden">
+        <label class="campo">
+          <span>Nombre del negocio *</span>
+          <input id="tiendaNombre" type="text" required placeholder="Ej: Moda Nica">
+        </label>
+        <label class="campo" id="campoTiendaSlug">
+          <span>Enlace (slug) *</span>
+          <input id="tiendaSlug" type="text" required placeholder="Ej: modanica">
+        </label>
+        <label class="campo">
+          <span>WhatsApp de acceso *</span>
+          <input id="tiendaWpp" type="tel" inputmode="tel" required placeholder="Ej: 8888 9999">
+        </label>
+        <label class="campo">
+          <span>Contraseña de acceso *</span>
+          <input id="tiendaPass" type="text" required placeholder="Ej: Tienda.2026">
+        </label>
+        <label class="campo">
+          <span>Color de marca</span>
+          <input id="tiendaColor" type="color" value="#77b6d4" class="color-swatch">
+        </label>
+        <label class="switch-fila" id="campoTiendaActiva">
+          <span class="label-titulo">Tienda activa</span>
+          <input id="tiendaActiva" type="checkbox" class="switch-input" checked>
+          <span class="switch-visual" aria-hidden="true"></span>
+        </label>
+        <p id="tiendaError" class="alerta-error oculto" role="alert"></p>
+        <button id="btnGuardarTienda" type="submit" class="btn-primario btn-bloque">Guardar tienda</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast oscuro estilo Focuz -->
+  <div id="toast" class="toast oculto" role="status" aria-live="polite"></div>
+</body>
+</html>

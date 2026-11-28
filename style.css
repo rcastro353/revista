@@ -28,6 +28,7 @@ button { font: inherit; cursor: pointer; }
 .producto { margin: 15px auto 22px; max-width: var(--ancho); background: #fff; padding: 16px 10px 22px; text-align: center; border-radius: 7px; content-visibility: auto; contain-intrinsic-size: auto 640px; }
 .nombre { margin: 0 4px 14px; font-size: clamp(19px, 5vw, 26px); font-weight: 750; overflow-wrap: anywhere; }
 .foto { display: block; width: 100%; height: auto; max-height: 85svh; object-fit: contain; margin: auto; background: #fafafa; }
+.foto.foto-cargando { min-height: min(72vw, 440px); }
 /* Carrusel de fotos: conserva la misma foto grande, sin miniaturas. */
 .galeria-foto { position: relative; width: 100%; touch-action: pan-y; }
 .flecha-foto { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%; background: rgba(0,0,0,.30); color: #fff; opacity: .58; font: 38px/1 Arial, sans-serif; cursor: pointer; }

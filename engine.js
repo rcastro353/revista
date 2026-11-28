@@ -318,20 +318,38 @@
     return barra;
   }
 
+  // Precarga silenciosa de la foto 2 solo cuando la tarjeta es visible en pantalla.
+  const observadorFotos = typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const url = entry.target.dataset.preloadFoto;
+          if (url) {
+            const pre = new Image();
+            pre.decoding = 'async';
+            pre.src = url;
+            delete entry.target.dataset.preloadFoto;
+          }
+          observadorFotos.unobserve(entry.target);
+        }
+      }, { rootMargin: '250px 0px' })
+    : null;
+
   function dibujarProducto(producto, indice) {
     const articulo = nodo('article', 'producto');
     articulo.append(nodo('h2', 'nombre', producto.nombre));
-    // Una sola imagen grande por producto. Foto 2 y Foto 3 NO se descargan
-    // hasta que el visitante toque una flecha o deslice horizontalmente.
     const fotos = [...new Set((Array.isArray(producto.fotos) && producto.fotos.length
       ? producto.fotos : [producto.foto]).filter(Boolean))];
     if (fotos.length) {
-      const imagen = nodo('img', 'foto');
+      const imagen = nodo('img', 'foto foto-cargando');
       imagen.src = fotos[0];
       imagen.alt = producto.nombre;
       imagen.decoding = 'async';
       imagen.loading = indice === 0 ? 'eager' : 'lazy';
       if (indice === 0) imagen.setAttribute('fetchpriority', 'high');
+      const quitarCarga = () => imagen.classList.remove('foto-cargando');
+      imagen.addEventListener('load', quitarCarga);
+      if (imagen.complete) quitarCarga();
 
       if (fotos.length === 1) {
         imagen.onerror = () => imagen.replaceWith(nodo('div', 'sin-foto', 'Fotografía no disponible'));
@@ -346,17 +364,26 @@
         izquierda.setAttribute('aria-label', 'Ver fotografía anterior');
         derecha.setAttribute('aria-label', 'Ver fotografía siguiente');
         izquierda.classList.add('oculto');
-        imagen.onerror = () => galeria.classList.add('foto-fallida');
+        imagen.onerror = () => { quitarCarga(); galeria.classList.add('foto-fallida'); };
+
+        if (observadorFotos && fotos[1]) {
+          galeria.dataset.preloadFoto = fotos[1];
+          observadorFotos.observe(galeria);
+        }
 
         function mostrarFoto(n) {
           if (n < 0 || n >= fotos.length || n === actual) return;
           actual = n;
           galeria.classList.remove('foto-fallida');
-          // Cambiar src aquí evita la descarga anticipada de las otras fotos.
           imagen.src = fotos[actual];
           imagen.alt = `${producto.nombre}, foto ${actual + 1} de ${fotos.length}`;
           izquierda.classList.toggle('oculto', actual === 0);
           derecha.classList.toggle('oculto', actual === fotos.length - 1);
+          if (fotos[actual + 1]) {
+            const sig = new Image();
+            sig.decoding = 'async';
+            sig.src = fotos[actual + 1];
+          }
         }
         izquierda.addEventListener('click', () => mostrarFoto(actual - 1));
         derecha.addEventListener('click', () => mostrarFoto(actual + 1));
