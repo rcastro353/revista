@@ -1,6 +1,7 @@
 // REVISTA: una sola plantilla para todos los clientes.
 (() => {
   'use strict';
+  const API_BASE = 'https://revista-api.revista-backend.workers.dev';
   const $ = id => document.getElementById(id);
   const principal = $('principal');
   const nav = $('navegacion');
@@ -55,7 +56,7 @@
     $('tituloMarca').textContent = cliente.nombre || 'REVISTA';
     const lema = $('lema');
     lema.replaceChildren();
-    // Contacto por cliente: el número viene de Configuracion > whatsapp.
+    // Contacto por cliente: el número viene de la configuración del cliente.
     // El icono se dibuja con SVG local, sin dependencias ni descargas extra.
     const numeroWhatsApp = String(cliente.whatsapp || '').replace(/\D/g, '');
     if (/^\d{10,15}$/.test(numeroWhatsApp)) {
@@ -108,8 +109,7 @@
     return /^C\$/i.test(t) ? t : 'C$ ' + t.replace(/^\$\s*/, '');
   }
 
-  // Procesamiento local: evita que Cloudflare supere 10 ms de CPU.
-  const REFRESCAR_MS = 30 * 60 * 1000;
+  const REFRESCAR_MS = 2 * 60 * 1000;
   const RESERVA_MS = 24 * 60 * 60 * 1000;
   const POR_PAGINA = 50;
   const PROMOCIONES = '🔥 Promociones';
@@ -118,45 +118,6 @@
   function normalizar(valor) {
     return String(valor ?? '').trim().normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
-  }
-  // Misma interpretación de CSV que la función anterior: admite comillas, comas
-  // internas, múltiples líneas dentro de una celda y BOM.
-  function csvFilas(texto) {
-    const filas = [];
-    const input = String(texto).replace(/^\uFEFF/, '');
-    let fila = [], campo = '', entreComillas = false;
-    for (let i = 0; i < input.length; i++) {
-      const c = input[i];
-      if (c === '"') {
-        if (entreComillas && input[i + 1] === '"') { campo += '"'; i++; }
-        else entreComillas = !entreComillas;
-      } else if (c === ',' && !entreComillas) {
-        fila.push(campo); campo = '';
-      } else if ((c === '\n' || c === '\r') && !entreComillas) {
-        if (c === '\r' && input[i + 1] === '\n') i++;
-        fila.push(campo); campo = '';
-        if (fila.some(v => v.trim() !== '')) filas.push(fila);
-        fila = [];
-      } else campo += c;
-    }
-    fila.push(campo);
-    if (fila.some(v => v.trim() !== '')) filas.push(fila);
-    return filas;
-  }
-  function csvObjetos(texto) {
-    const filas = csvFilas(texto);
-    if (!filas.length) return [];
-    const nombres = filas.shift().map(normalizar);
-    return filas.map(fila => Object.fromEntries(
-      nombres.map((nombre, i) => [nombre, String(fila[i] || '').trim()])
-    ));
-  }
-  function elegir(obj, ...claves) {
-    for (const clave of claves) {
-      const valor = obj[normalizar(clave)];
-      if (valor !== undefined && valor !== '') return valor;
-    }
-    return '';
   }
   function urlImagen(valor) {
     const cadena = String(valor || '').trim();
@@ -175,19 +136,6 @@
     if (/^\d{10,15}$/.test(digitos)) return digitos;
     return '';
   }
-  function configuracion(filas) {
-    const conf = {};
-    for (const fila of filas) {
-      if (fila[0]) conf[normalizar(fila[0])] = String(fila[1] || '').trim();
-    }
-    return {
-      logo: urlImagen(conf['logo web'] || conf.logo),
-      favicon: urlImagen(conf.favicon),
-      color: formatoColor(conf.hex || conf.color || conf['color hex']),
-      whatsapp: numeroWhatsApp(conf.whatsapp || conf['telefono whatsapp'])
-    };
-  }
-  function si(valor) { return ['si', 'sí', 'yes', 'true', '1'].includes(normalizar(valor)); }
   function precioExiste(valor) {
     const t = String(valor ?? '').trim();
     if (!t) return false;
@@ -199,31 +147,27 @@
     return clave === 'promociones' || clave === 'ofertas';
   };
 
-  function construirDatos(slug, textoCatalogo, textoConfig, fecha = Date.now()) {
-    if (/^\s*<(?:!doctype|html)/i.test(textoCatalogo)) throw new Error('Google devolvió HTML, no CSV.');
-    const filas = csvFilas(textoCatalogo);
-    const cabeceras = (filas[0] || []).map(normalizar);
-    if (!cabeceras.includes('nombre del producto') || !cabeceras.includes('categoria'))
-      throw new Error('El catálogo no tiene las columnas de producto y categoría.');
-    const productos = csvObjetos(textoCatalogo)
-      .filter(p => elegir(p, 'Nombre del Producto') && elegir(p, 'Categoría'))
+  function construirDatos(slug, payload, fecha = Date.now()) {
+    const lista = Array.isArray(payload?.productos) ? payload.productos : [];
+    const productos = lista
+      .filter(p => p && String(p.nombre || '').trim() && Array.isArray(p.categorias) && p.categorias.length)
       .map(p => {
         const categorias = [...new Map(
-          elegir(p, 'Categoría').split(',').map(c => c.trim()).filter(Boolean)
+          p.categorias.map(c => String(c || '').trim()).filter(Boolean)
             .map(c => [normalizar(c), c])
         ).values()];
+        const fotos = (Array.isArray(p.fotos) ? p.fotos : [])
+          .map(urlImagen)
+          .filter((url, i, todas) => url && todas.indexOf(url) === i);
         return {
-          nombre: elegir(p, 'Nombre del Producto'),
-          codigo: elegir(p, 'Código'),
-          precio: elegir(p, 'Precio'),
-          descuento: elegir(p, 'Precio Descuento'),
-          promocion: si(elegir(p, 'Promoción')) && precioExiste(elegir(p, 'Precio Descuento')),
-          categorias, claves: categorias.map(normalizar),
-          fotos: [
-            urlImagen(elegir(p, 'imagen 1 app')) || urlImagen(elegir(p, 'Foto 1')),
-            urlImagen(elegir(p, 'imagen 2 app')),
-            urlImagen(elegir(p, 'imagen 3 app'))
-          ].filter((url, i, todas) => url && todas.indexOf(url) === i)
+          nombre: String(p.nombre || '').trim(),
+          codigo: String(p.codigo || '').trim(),
+          precio: String(p.precio ?? '').trim(),
+          descuento: String(p.descuento ?? '').trim(),
+          promocion: Boolean(p.promocion) && precioExiste(p.descuento),
+          categorias,
+          claves: categorias.map(normalizar),
+          fotos
         };
       });
     const mapaCategorias = new Map();
@@ -236,9 +180,20 @@
     const categorias = [...mapaCategorias.values()]
       .filter(c => !esPestanaPromociones(c))
       .sort((a, b) => a.localeCompare(b, 'es'));
+
+    const c = payload?.cliente || {};
     return {
-      slug, fecha, productos, categorias,
-      conf: configuracion(csvFilas(textoConfig)),
+      slug,
+      nombre: String(c.nombre || slug).trim(),
+      fecha,
+      productos,
+      categorias,
+      conf: {
+        logo: urlImagen(c.logo),
+        favicon: urlImagen(c.favicon),
+        color: formatoColor(c.color),
+        whatsapp: numeroWhatsApp(c.whatsapp)
+      },
       aviso: ''
     };
   }
@@ -254,9 +209,6 @@
       categoria = real || base.categorias[0] || PROMOCIONES;
       filtrados = base.productos.filter(p => p.claves.includes(normalizar(categoria)));
     }
-
-    
-    filtrados.reverse();
 
     const paginas = Math.max(1, Math.ceil(filtrados.length / POR_PAGINA));
     const pagina = Math.min(paginas, Math.max(1, Number.parseInt(paginaSolicitada, 10) || 1));
@@ -274,35 +226,38 @@
   }
 
   const esperar = ms => new Promise(resolve => setTimeout(resolve, ms));
-  async function solicitar(url, formato = 'text') {
+  async function solicitar(url) {
     for (let intento = 0; intento < 2; intento++) {
       try {
         const controlador = new AbortController();
-        const tiempo = setTimeout(() => controlador.abort(), 22000);
+        const tiempo = setTimeout(() => controlador.abort(), 18000);
         let resp;
-        try { resp = await fetch(url, { headers: { Accept: formato === 'json' ? 'application/json' : 'text/csv' }, signal: controlador.signal }); }
+        try { resp = await fetch(url, { headers: { Accept: 'application/json' }, signal: controlador.signal }); }
         finally { clearTimeout(tiempo); }
         if (!resp.ok) {
           const error = new Error('Servidor HTTP ' + resp.status);
           error.noReintentar = resp.status >= 400 && resp.status < 500;
           throw error;
         }
-        const texto = await resp.text();
+        const valor = await resp.json();
         let nombre = '';
         try { nombre = decodeURIComponent(resp.headers.get('X-Revista-Cliente') || ''); } catch {}
-        return { valor: formato === 'json' ? JSON.parse(texto) : texto,
+        return {
+          valor,
           nombre,
           respaldo: resp.headers.get('X-Revista-Estado') === 'RESPALDO',
-          fechaOrigen: Number(resp.headers.get('X-Revista-Fecha')) || 0 };
+          fechaOrigen: Number(resp.headers.get('X-Revista-Fecha')) || 0
+        };
       } catch (error) {
         if (intento === 1 || error.noReintentar) throw error;
-        await esperar(1100);
+        await esperar(900);
       }
     }
   }
-  function almacenamientoClave(slug) { return 'revista-estable-v1:' + slug; }
-  function guardarRespaldo(slug, csv, config, nombre) {
-    try { localStorage.setItem(almacenamientoClave(slug), JSON.stringify({ fecha: Date.now(), csv, config, nombre })); }
+
+  function almacenamientoClave(slug) { return 'revista-d1-v1:' + slug; }
+  function guardarRespaldo(slug, payload) {
+    try { localStorage.setItem(almacenamientoClave(slug), JSON.stringify({ fecha: Date.now(), payload })); }
     catch { /* Algunos navegadores bloquean el almacenamiento o tienen poco espacio. */ }
   }
   function recuperarRespaldo(slug) {
@@ -310,30 +265,26 @@
       const texto = localStorage.getItem(almacenamientoClave(slug));
       if (!texto) return null;
       const guardado = JSON.parse(texto);
-      if (!(guardado.fecha > 0) || Date.now() - guardado.fecha > RESERVA_MS) return null;
-      const base = construirDatos(slug, guardado.csv, guardado.config, guardado.fecha);
-      base.nombre = guardado.nombre || slug;
-      return base;
+      if (!(guardado.fecha > 0) || Date.now() - guardado.fecha > RESERVA_MS || !guardado.payload) return null;
+      return construirDatos(slug, guardado.payload, guardado.fecha);
     } catch { return null; }
   }
+
   async function obtenerDatos(slug) {
     const existente = datosLocales.get(slug);
     if (existente && ((Date.now() - existente.fecha < REFRESCAR_MS) ||
         (existente.proximoIntento && Date.now() < existente.proximoIntento))) return existente;
     try {
       const q = encodeURIComponent(slug);
-      const [catalogo, conf] = await Promise.all([
-        solicitar('/api/catalog?cliente=' + q + '&archivo=catalogo'),
-        solicitar('/api/catalog?cliente=' + q + '&archivo=configuracion')
-      ]);
-      const fechaOrigen = Math.min(catalogo.fechaOrigen || Date.now(), conf.fechaOrigen || Date.now());
-      const base = construirDatos(slug, catalogo.valor, conf.valor, fechaOrigen);
-      base.nombre = catalogo.nombre || conf.nombre || slug;
-      // Si alguna fuente viene del respaldo del servidor, se marca como desactualizada.
-      if (catalogo.respaldo || conf.respaldo) {
+      const resp = await solicitar(API_BASE + '/api/catalog?cliente=' + q);
+      const fechaOrigen = resp.fechaOrigen || Date.now();
+      const base = construirDatos(slug, resp.valor, fechaOrigen);
+      if (resp.respaldo) {
         base.aviso = 'Mostrando datos guardados; puede haber cambios recientes sin actualizar.';
         base.proximoIntento = Date.now() + 2 * 60 * 1000;
-      } else guardarRespaldo(slug, catalogo.valor, conf.valor, base.nombre);
+      } else {
+        guardarRespaldo(slug, resp.valor);
+      }
       datosLocales.set(slug, base);
       return base;
     } catch (error) {
@@ -481,17 +432,17 @@
     try {
       if (!estado.slug) {
         try {
-          const respuesta = await solicitar('/api/catalog', 'json');
+          const respuesta = await solicitar(API_BASE + '/api/catalog');
           if (!respuesta.valor || !Array.isArray(respuesta.valor.clientes))
             throw new Error('La lista de clientes no tiene el formato esperado.');
-          try { localStorage.setItem('revista-lista-v1', JSON.stringify({
+          try { localStorage.setItem('revista-lista-d1-v1', JSON.stringify({
             fecha: Date.now(), clientes: respuesta.valor.clientes
           })); } catch {}
           if (actual === peticion) renderClientes(respuesta.valor.clientes);
         } catch (error) {
           let respaldo = null;
           try {
-            const guardado = JSON.parse(localStorage.getItem('revista-lista-v1') || 'null');
+            const guardado = JSON.parse(localStorage.getItem('revista-lista-d1-v1') || 'null');
             if (guardado && Date.now() - guardado.fecha < RESERVA_MS) respaldo = guardado.clientes;
           } catch {}
           if (!respaldo) throw error;

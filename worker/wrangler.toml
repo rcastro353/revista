@@ -1,0 +1,17 @@
+name = "revista-api"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "revista-db"
+database_id = "b9ee1598-0323-4a71-a775-9991acffea5b"
+
+[[r2_buckets]]
+binding = "FOTOS"
+bucket_name = "revista-fotos"
+
+[vars]
+R2_PUBLIC_URL = "https://pub-5574035ebf124e57853d96bab96c4f85.r2.dev"
+ALLOWED_ORIGINS = "https://revista-oti.pages.dev,http://localhost:8788,http://127.0.0.1:8788"
