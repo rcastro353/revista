@@ -2,6 +2,7 @@
   "name": "REVISTA Control",
   "short_name": "REVISTA",
   "description": "Gestión de catálogo y fotos para tiendas REVISTA",
+  "id": "/admin/",
   "start_url": "/admin/",
   "scope": "/admin/",
   "display": "standalone",
@@ -10,9 +11,15 @@
   "theme_color": "#77b6d4",
   "icons": [
     {
-      "src": "/admin/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/admin/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/admin/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any"
     }
   ]

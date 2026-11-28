@@ -242,6 +242,55 @@ async function handleBrand(slug, request, env) {
   }, 200, request, env);
 }
 
+async function handleManifest(slug, request, env) {
+  const originBase = 'https://revista-oti.pages.dev';
+  let nombre = 'REVISTA Control';
+  let color = '#77b6d4';
+  let iconUrl = `${originBase}/admin/icon-512.png`;
+  let startUrl = `${originBase}/admin/`;
+  let id = `${originBase}/admin/`;
+
+  if (slug) {
+    const c = await env.DB.prepare(
+      'SELECT slug, nombre, color_hex, logo_url, favicon_url FROM clients WHERE lower(slug) = ? LIMIT 1'
+    ).bind(slug).first();
+    if (c) {
+      const r2 = env.R2_PUBLIC_URL || '';
+      nombre = String(c.nombre || c.slug).trim();
+      color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(c.color_hex || '') ? c.color_hex : '#77b6d4';
+      const customIcon = resolverFoto(c.favicon_url || c.logo_url, r2);
+      if (customIcon) iconUrl = customIcon;
+      startUrl = `${originBase}/admin/?tienda=${encodeURIComponent(c.slug)}`;
+      id = startUrl;
+    }
+  }
+
+  const manifest = {
+    id,
+    name: nombre,
+    short_name: nombre.slice(0, 14),
+    start_url: startUrl,
+    scope: `${originBase}/admin/`,
+    display: 'standalone',
+    orientation: 'portrait',
+    background_color: '#ffffff',
+    theme_color: color,
+    icons: [
+      { src: iconUrl, sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: iconUrl, sizes: '512x512', type: 'image/png', purpose: 'any' }
+    ]
+  };
+
+  return new Response(JSON.stringify(manifest), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/manifest+json; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+      ...corsHeaders(request, env)
+    }
+  });
+}
+
 async function registrarVisita(env, clientId) {
   const dia = fechaNicaraguaISO();
   await env.DB.prepare(
@@ -1294,6 +1343,9 @@ export default {
       if (path === '/api/health') return jsonResp({ ok: true }, 200, request, env);
       if (path === '/api/brand' && method === 'GET') {
         return await handleBrand(normalizar(url.searchParams.get('slug') || ''), request, env);
+      }
+      if (path === '/api/manifest' && method === 'GET') {
+        return await handleManifest(normalizar(url.searchParams.get('slug') || ''), request, env);
       }
       if (path === '/api/catalog' && method === 'GET') {
         const slug = normalizar(url.searchParams.get('cliente') || '');

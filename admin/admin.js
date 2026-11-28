@@ -144,22 +144,10 @@
     }
 
     try {
-      const startUrl = brand.slug ? `/admin/?tienda=${encodeURIComponent(brand.slug)}` : '/admin/';
-      const manifestObj = {
-        name: nombre,
-        short_name: nombre.slice(0, 14),
-        start_url: startUrl,
-        scope: '/admin/',
-        display: 'standalone',
-        orientation: 'portrait',
-        background_color: '#ffffff',
-        theme_color: color,
-        icons: [
-          { src: favicon, sizes: '512x512', type: 'image/png', purpose: 'any' }
-        ]
-      };
-      const blob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
-      $('manifestLink').href = URL.createObjectURL(blob);
+      const mUrl = brand.slug
+        ? `${API_BASE}/api/manifest?slug=${encodeURIComponent(brand.slug)}`
+        : '/admin/manifest.json';
+      $('manifestLink').href = mUrl;
     } catch {}
   }
 
@@ -1674,7 +1662,10 @@
 
   $('btnDescargarRespaldo').addEventListener('click', () => descargarBackup(''));
 
-  // --- Instalación inteligente de PWA (Android/Tablet 1 toque · iPhone/iPad guía 2 pasos) ---
+  // --- Instalación inteligente de PWA (Windows / Android / Tablet 1 clic · iPhone / iPad guía 2 pasos) ---
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin/' }).catch(() => {});
+  }
   let deferredInstallPrompt = null;
   const esStandalone = () =>
     window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
@@ -1684,7 +1675,7 @@
   const esMovilOTablet = esIOS || /Android|Tablet|Mobile/i.test(ua);
 
   function actualizarBotonesInstalar() {
-    const mostrar = !esStandalone() && (Boolean(deferredInstallPrompt) || esMovilOTablet);
+    const mostrar = !esStandalone();
     $('btnInstalarLogin')?.classList.toggle('oculto', !mostrar);
     $('btnInstalarDrawer')?.classList.toggle('oculto', !mostrar);
   }
@@ -1719,6 +1710,11 @@
         ${esSafariIOS ? '' : '<div class="aviso-safari">Primero abrí este enlace en <strong>Safari</strong> para poder instalar la app en tu iPhone o iPad.</div>'}
         <div class="paso-item"><span class="paso-num">1</span><span>Tocá el botón <strong>Compartir</strong> (el cuadrito con la flecha hacia arriba <strong>⬆️</strong>) en la barra de Safari.</span></div>
         <div class="paso-item"><span class="paso-num">2</span><span>Bajá un poco y tocá <strong>"Agregar a pantalla de inicio"</strong> → <strong>Agregar</strong>.</span></div>
+      `;
+    } else if (!esMovilOTablet) {
+      cont.innerHTML = `
+        <div class="paso-item"><span class="paso-num">1</span><span>Tocá el ícono de <strong>Instalar</strong> en la barra de direcciones arriba a la derecha (en Chrome o Edge).</span></div>
+        <div class="paso-item"><span class="paso-num">2</span><span>O abrí el menú <strong>⋮</strong> → <strong>Guardar y compartir</strong> → <strong>Instalar página como aplicación</strong>.</span></div>
       `;
     } else {
       cont.innerHTML = `
