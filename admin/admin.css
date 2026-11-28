@@ -918,10 +918,10 @@ button { cursor: pointer; }
 }
 
 /* Ajustes UX v3: visitas compactas, barra de espacio, texto destacado y papelera de fotos */
-.drawer-stats { gap: 6px; }
-.stat-box { padding: 7px 8px; border-radius: 10px; }
-.stat-label { font-size: 10.5px; }
-.stat-num { font-size: 17px; }
+.drawer-stats { grid-template-columns: 1fr; gap: 6px; }
+.stat-box { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: 10px; text-align: left; }
+.stat-label { font-size: 12.5px; }
+.stat-num { font-size: 16px; }
 
 .resumen-barra-wrap {
   width: 100%;

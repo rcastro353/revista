@@ -314,7 +314,7 @@
     const c = state.cliente;
     $('drawerNombreTienda').textContent = state.seccion === 'super' ? 'REVISTA Super Admin' : c.nombre;
     $('statHoy').textContent = String(state.visitas.hoy || 0);
-    $('statMes').textContent = String(state.visitas.mes || 0);
+    $('statMes').textContent = String(state.visitas.totales ?? state.visitas.mes ?? 0);
     $('badgeCountCatalogo').textContent = String(state.productos.length);
     $('badgeCountPapelera').textContent = String(state.papelera.length + state.papeleraFotos.length);
     $('drawerWppUsuario').textContent = `Sesión: ${formatoTelefono(state.user?.whatsapp)} (${state.user?.role === 'superadmin' ? 'Super Admin' : 'Tienda'})`;
@@ -1198,7 +1198,7 @@
             <span>📦 ${t.total_productos} productos</span>
             <span>🖼️ ${t.total_fotos ?? 0} fotos</span>
             <span>💾 ${t.peso_mb ?? 0} MB</span>
-            <span>👁 ${t.visitas_mes} visitas/mes</span>
+            <span>👁 ${t.visitas_totales ?? t.visitas_mes ?? 0} visitas totales</span>
             <span>📱 ${dispTxt}</span>
           </div>
           <div class="tienda-credenciales">

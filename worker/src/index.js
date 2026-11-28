@@ -667,7 +667,7 @@ async function handleBootstrap(user, url, request, env) {
        ORDER BY tp.deleted_at DESC`
     ).bind(tienda.id).all(),
     env.DB.prepare('SELECT total FROM visits WHERE client_id = ? AND dia = ?').bind(tienda.id, hoy).first(),
-    env.DB.prepare('SELECT COALESCE(SUM(total), 0) AS total FROM visits WHERE client_id = ? AND dia LIKE ?').bind(tienda.id, mesPrefix).first()
+    env.DB.prepare('SELECT COALESCE(SUM(total), 0) AS total FROM visits WHERE client_id = ?').bind(tienda.id).first()
   ]);
 
   let todasTiendas = [];
@@ -676,13 +676,17 @@ async function handleBootstrap(user, url, request, env) {
     todasTiendas = (r.results || []).map(x => ({ id: x.id, slug: x.slug, nombre: x.nombre, activo: Boolean(x.activo) }));
   }
 
+  const visitasHoy = Number(visHoyRes?.total || 0);
+  const visitasTotales = Number(tienda.visitas_acumuladas || 0) + Number(visMesRes?.total || 0);
+
   return jsonResp({
     user: { id: user.id, whatsapp: user.whatsapp, role: user.role },
     cliente: mapClientAdmin(tienda, r2Base),
     tiendas: todasTiendas,
     visitas: {
-      hoy: Number(visHoyRes?.total || 0),
-      mes: Number(visMesRes?.total || 0)
+      hoy: visitasHoy,
+      totales: visitasTotales,
+      mes: visitasTotales
     },
     productos: (prodsRes.results || []).map(p => mapProductAdmin(p, r2Base)),
     papelera: (trashRes.results || []).map(p => mapProductAdmin(p, r2Base)),
@@ -1076,14 +1080,13 @@ async function handleAdminStorage(user, url, request, env) {
 
 // --- Super Admin ---
 async function handleSuperListClients(request, env) {
-  const mesPrefix = fechaNicaraguaISO().slice(0, 7) + '%';
   const { results } = await env.DB.prepare(
     `SELECT c.*,
        (SELECT COUNT(*) FROM products p WHERE p.client_id = c.id AND p.deleted_at IS NULL) AS total_productos,
-       (SELECT COALESCE(SUM(v.total), 0) FROM visits v WHERE v.client_id = c.id AND v.dia LIKE ?) AS visitas_mes
+       (COALESCE(c.visitas_acumuladas, 0) + COALESCE((SELECT SUM(v.total) FROM visits v WHERE v.client_id = c.id), 0)) AS visitas_totales
      FROM clients c
      ORDER BY c.nombre ASC`
-  ).bind(mesPrefix).all();
+  ).all();
 
   const { results: usersRows } = await env.DB.prepare(
     "SELECT id, whatsapp, password_enc, client_id, activo FROM users WHERE role = 'client'"
@@ -1107,7 +1110,8 @@ async function handleSuperListClients(request, env) {
       total_fotos: storage.fotos,
       peso_mb: storage.total_mb,
       dispositivos_activos: Number(sesRow?.n || 0),
-      visitas_mes: Number(c.visitas_mes || 0),
+      visitas_totales: Number(c.visitas_totales || 0),
+      visitas_mes: Number(c.visitas_totales || 0),
       acceso: userByClient.get(c.id) || null
     };
   }));
@@ -1320,9 +1324,21 @@ async function ejecutarMantenimientoDiario(env) {
     }
   } catch (e) { console.error('Cron trash_photos purge error:', String(e)); }
 
-  // 4. Eliminar visitas con más de 90 días y sesiones expiradas
+  // 4. Compactar visitas de días pasados en clients.visitas_acumuladas y purgar filas viejas + sesiones expiradas
   try {
-    await env.DB.prepare("DELETE FROM visits WHERE dia < date('now', '-90 days')").run();
+    const hoy = fechaNicaraguaISO();
+    const { results: pasadas } = await env.DB.prepare(
+      'SELECT client_id, COALESCE(SUM(total), 0) AS suma FROM visits WHERE dia < ? GROUP BY client_id'
+    ).bind(hoy).all();
+    for (const row of (pasadas || [])) {
+      const suma = Number(row.suma || 0);
+      if (suma > 0) {
+        await env.DB.prepare(
+          'UPDATE clients SET visitas_acumuladas = COALESCE(visitas_acumuladas, 0) + ? WHERE id = ?'
+        ).bind(suma, row.client_id).run();
+      }
+    }
+    await env.DB.prepare('DELETE FROM visits WHERE dia < ?').bind(hoy).run();
     await env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
   } catch (e) { console.error('Cron visits/sessions purge error:', String(e)); }
 }
