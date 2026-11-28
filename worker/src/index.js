@@ -281,7 +281,7 @@ async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
 
   try {
     const cliente = await env.DB.prepare(
-      `SELECT id, slug, nombre, activo, color_hex, whatsapp, logo_url, logo_circular, favicon_url, splash_url
+      `SELECT id, slug, nombre, activo, color_hex, whatsapp, logo_url, logo_circular, favicon_url, splash_url, proteger_fotos
        FROM clients WHERE lower(slug) = ? LIMIT 1`
     ).bind(slug).first();
 
@@ -323,6 +323,7 @@ async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
         whatsapp: String(cliente.whatsapp || '').trim(),
         logo: resolverFoto(cliente.logo_url, r2Base),
         logo_circular: cliente.logo_circular !== 0,
+        proteger_fotos: Boolean(cliente.proteger_fotos),
         favicon: resolverFoto(cliente.favicon_url, r2Base),
         splash: resolverFoto(cliente.splash_url, r2Base)
       },
@@ -508,6 +509,10 @@ function mapClientAdmin(c, r2Base) {
     favicon_url: resolverFoto(c.favicon_url, r2Base),
     splash_key: c.splash_url || '',
     splash_url: resolverFoto(c.splash_url, r2Base),
+    limite_mb: Number(c.limite_mb ?? 2048),
+    limite_productos: Number(c.limite_productos ?? 0),
+    limite_fotos: Number(c.limite_fotos ?? 0),
+    proteger_fotos: Boolean(c.proteger_fotos),
     categorias_sugeridas: parseJsonArray(c.categorias_sugeridas),
     enlaces: parseJsonArray(c.enlaces)
   };
@@ -672,6 +677,16 @@ async function handleCreateProduct(user, request, env) {
   const body = await request.json().catch(() => ({}));
   const tienda = await resolverTiendaPermitida(user, body.slug || '', env);
   if (!tienda) return jsonResp({ error: 'Sin permiso para esta tienda.' }, 403, request, env);
+
+  const limProds = Number(tienda.limite_productos || 0);
+  if (limProds > 0) {
+    const cntRow = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM products WHERE client_id = ? AND deleted_at IS NULL'
+    ).bind(tienda.id).first();
+    if (Number(cntRow?.n || 0) >= limProds) {
+      return jsonResp({ error: `Alcanzaste el límite de ${limProds} productos de tu plan.` }, 403, request, env);
+    }
+  }
 
   const nombre = String(body.nombre || '').trim();
   const codigo = String(body.codigo || '').trim();
@@ -859,6 +874,20 @@ async function handleUpload(user, request, env) {
   const buffer = await file.arrayBuffer();
   if (!buffer.byteLength || buffer.byteLength > MAX_UPLOAD_BYTES) {
     return jsonResp({ error: 'Imagen vacía o mayor a 8 MB.' }, 413, request, env);
+  }
+
+  if (kind === 'product') {
+    const limMb = Number(tienda.limite_mb || 0);
+    const limFotos = Number(tienda.limite_fotos || 0);
+    if (limMb > 0 || limFotos > 0) {
+      const uso = await calcularAlmacenamientoTienda(env, tienda.id, tienda.slug);
+      if (limFotos > 0 && uso.fotos >= limFotos) {
+        return jsonResp({ error: `Alcanzaste el límite de ${limFotos} fotos de tu plan.` }, 403, request, env);
+      }
+      if (limMb > 0 && (uso.total_mb + (buffer.byteLength / 1048576)) > limMb) {
+        return jsonResp({ error: `Alcanzaste el límite de ${limMb} MB de espacio de tu plan.` }, 403, request, env);
+      }
+    }
   }
 
   const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
@@ -1059,6 +1088,10 @@ async function handleSuperCreateClient(request, env) {
   const wpp = normalizarWhatsApp(body.whatsapp);
   const password = String(body.password || '').trim();
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : '#77b6d4';
+  const limiteMb = Math.max(0, Math.round(Number(body.limite_mb ?? 2048) || 0));
+  const limiteProds = Math.max(0, Math.round(Number(body.limite_productos ?? 0) || 0));
+  const limiteFotos = Math.max(0, Math.round(Number(body.limite_fotos ?? 0) || 0));
+  const protegerFotos = body.proteger_fotos ? 1 : 0;
   const cats = Array.isArray(body.categorias_sugeridas) && body.categorias_sugeridas.length
     ? body.categorias_sugeridas.map(x => String(x || '').trim()).filter(Boolean)
     : ['General'];
@@ -1073,9 +1106,9 @@ async function handleSuperCreateClient(request, env) {
 
   try {
     await env.DB.prepare(
-      `INSERT INTO clients (id, slug, nombre, activo, color_hex, whatsapp, categorias_sugeridas)
-       VALUES (?, ?, ?, 1, ?, ?, ?)`
-    ).bind(clientId, slug, nombre, color, wpp, JSON.stringify(cats)).run();
+      `INSERT INTO clients (id, slug, nombre, activo, color_hex, whatsapp, categorias_sugeridas, limite_mb, limite_productos, limite_fotos, proteger_fotos)
+       VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(clientId, slug, nombre, color, wpp, JSON.stringify(cats), limiteMb, limiteProds, limiteFotos, protegerFotos).run();
 
     await env.DB.prepare(
       `INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo)
@@ -1096,13 +1129,21 @@ async function handleSuperUpdateClient(clientId, request, env) {
   const nombre = String(body.nombre ?? c.nombre).trim();
   const activo = body.activo === undefined ? c.activo : (body.activo ? 1 : 0);
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : c.color_hex;
+  const limiteMb = body.limite_mb === undefined ? Number(c.limite_mb ?? 2048) : Math.max(0, Math.round(Number(body.limite_mb) || 0));
+  const limiteProds = body.limite_productos === undefined ? Number(c.limite_productos ?? 0) : Math.max(0, Math.round(Number(body.limite_productos) || 0));
+  const limiteFotos = body.limite_fotos === undefined ? Number(c.limite_fotos ?? 0) : Math.max(0, Math.round(Number(body.limite_fotos) || 0));
+  const protegerFotos = body.proteger_fotos === undefined ? Number(c.proteger_fotos || 0) : (body.proteger_fotos ? 1 : 0);
   const cats = Array.isArray(body.categorias_sugeridas)
     ? JSON.stringify(body.categorias_sugeridas.map(x => String(x || '').trim()).filter(Boolean))
     : c.categorias_sugeridas;
 
   await env.DB.prepare(
-    "UPDATE clients SET nombre = ?, activo = ?, color_hex = ?, categorias_sugeridas = ?, updated_at = datetime('now') WHERE id = ?"
-  ).bind(nombre, activo, color, cats, clientId).run();
+    `UPDATE clients SET
+      nombre = ?, activo = ?, color_hex = ?, categorias_sugeridas = ?,
+      limite_mb = ?, limite_productos = ?, limite_fotos = ?, proteger_fotos = ?,
+      updated_at = datetime('now')
+     WHERE id = ?`
+  ).bind(nombre, activo, color, cats, limiteMb, limiteProds, limiteFotos, protegerFotos, clientId).run();
 
   if (body.login_whatsapp !== undefined || body.password) {
     const existingUser = await env.DB.prepare(

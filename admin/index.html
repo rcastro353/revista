@@ -12,8 +12,8 @@
   <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
   <link id="faviconLink" rel="icon" type="image/svg+xml" href="/admin/icon.svg">
   <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon.svg">
-  <link rel="stylesheet" href="/admin/admin.css?v=20261128-01">
-  <script src="/admin/admin.js?v=20261128-04" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261128-05">
+  <script src="/admin/admin.js?v=20261128-05" defer></script>
 </head>
 <body>
   <!-- Banner sin internet -->
@@ -432,6 +432,33 @@
             <button id="btnSuperAddCat" type="button" class="btn-secundario btn-compacto">+ Añadir</button>
           </div>
         </div>
+
+        <div class="bloque-campo">
+          <div class="campo-header-fila">
+            <span class="label-titulo">Límites del plan</span>
+            <span class="texto-ayuda">0 = sin límite</span>
+          </div>
+          <div class="grid-limites-super">
+            <label class="campo-mini">
+              <span>Espacio (MB)</span>
+              <input id="tiendaLimiteMb" type="number" inputmode="numeric" min="0" value="2048">
+            </label>
+            <label class="campo-mini">
+              <span>Máx. prods</span>
+              <input id="tiendaLimiteProds" type="number" inputmode="numeric" min="0" value="0">
+            </label>
+            <label class="campo-mini">
+              <span>Máx. fotos</span>
+              <input id="tiendaLimiteFotos" type="number" inputmode="numeric" min="0" value="0">
+            </label>
+          </div>
+        </div>
+
+        <label class="switch-fila">
+          <span class="label-titulo">Proteger fotos contra descarga</span>
+          <input id="tiendaProtegerFotos" type="checkbox" class="switch-input">
+          <span class="switch-visual" aria-hidden="true"></span>
+        </label>
 
         <label class="switch-fila" id="campoTiendaActiva">
           <span class="label-titulo">Tienda activa</span>

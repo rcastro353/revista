@@ -14,8 +14,9 @@ button { font: inherit; cursor: pointer; }
 .oculto { display: none !important; }
 .encabezado { background: #fff; text-align: center; padding: 13px 14px 12px; border-bottom: 3px solid var(--marca); }
 .marca { display: inline-flex; max-width: 95%; gap: 8px; flex-direction: column; align-items: center; text-decoration: none; font-size: 23px; font-weight: 800; }
-.logo { width: 102px; height: 102px; border-radius: 50%; object-fit: cover; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+.logo { width: 102px; height: 102px; border-radius: 50%; object-fit: cover; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.08); pointer-events: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .logo.logo-libre { width: auto; height: auto; max-width: min(76vw, 260px); max-height: 108px; border-radius: 0; object-fit: contain; background: transparent; box-shadow: none; }
+.marca { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .lema { margin: 3px 0 0; font-size: 13px; color: #666; }
 .contenido { max-width: var(--ancho); margin: 0 auto; padding: 0 10px; }
 .estado { padding: 50px 18px; text-align: center; color: #666; }
@@ -32,6 +33,8 @@ button { font: inherit; cursor: pointer; }
 .foto.foto-cargando { min-height: min(72vw, 440px); }
 /* Carrusel de fotos: conserva la misma foto grande, sin miniaturas. */
 .galeria-foto { position: relative; width: 100%; touch-action: pan-y; }
+body.proteger-fotos .galeria-foto { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+body.proteger-fotos .foto { pointer-events: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .flecha-foto { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border: 0; border-radius: 50%; background: rgba(0,0,0,.30); color: #fff; opacity: .58; font: 38px/1 Arial, sans-serif; cursor: pointer; }
 .flecha-izquierda { left: 6px; }
 .flecha-derecha { right: 6px; }

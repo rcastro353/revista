@@ -90,7 +90,9 @@
       lema.textContent = 'Catálogo digital';
     }
     document.title = (cliente.nombre || 'Catálogo') + ' · REVISTA';
+    document.body.classList.toggle('proteger-fotos', Boolean(cliente.proteger_fotos));
     const logo = $('logo');
+    logo.draggable = false;
     if (cliente.logo) {
       logo.src = cliente.logo;
       logo.classList.toggle('logo-libre', cliente.logo_circular === false);
@@ -192,6 +194,7 @@
       conf: {
         logo: urlImagen(c.logo),
         logo_circular: c.logo_circular !== false,
+        proteger_fotos: Boolean(c.proteger_fotos),
         favicon: urlImagen(c.favicon),
         color: formatoColor(c.color),
         whatsapp: numeroWhatsApp(c.whatsapp)
@@ -880,6 +883,20 @@
         '. Volvé a intentarlo en unos momentos.'));
     }
   }
+
+  // Bloquear descarga simple en logos (siempre) y en fotos de catálogo cuando la tienda activa protección
+  document.addEventListener('contextmenu', e => {
+    if (e.target.closest?.('.marca, #logo')) { e.preventDefault(); return; }
+    if (document.body.classList.contains('proteger-fotos') && e.target.closest?.('.galeria-foto, .foto')) {
+      e.preventDefault();
+    }
+  });
+  document.addEventListener('dragstart', e => {
+    if (e.target.closest?.('.marca, #logo')) { e.preventDefault(); return; }
+    if (document.body.classList.contains('proteger-fotos') && e.target.closest?.('.galeria-foto, .foto')) {
+      e.preventDefault();
+    }
+  });
 
   $('anterior').addEventListener('click', () => { if (estado.pagina > 1) navegar({ pagina: estado.pagina - 1 }); });
   $('siguiente').addEventListener('click', () => navegar({ pagina: estado.pagina + 1 }));

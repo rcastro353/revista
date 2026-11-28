@@ -284,11 +284,17 @@
         return;
       }
     }
-    const usadoPct = Math.min(100, Math.max(1, Math.round((stats.total_mb / CUOTA_MB) * 100)));
-    const librePct = Math.max(0, 100 - usadoPct);
+    const cuotaMb = Number(state.cliente?.limite_mb ?? CUOTA_MB);
     $('resumenLinea1').textContent = `${stats.productos} productos · ${stats.fotos} fotos`;
-    $('resumenBarraFill').style.width = `${usadoPct}%`;
-    $('resumenLinea2').textContent = `Tenés un ${librePct}% de espacio LIBRE`;
+    if (cuotaMb > 0) {
+      const usadoPct = Math.min(100, Math.max(1, Math.round((stats.total_mb / cuotaMb) * 100)));
+      const librePct = Math.max(0, 100 - usadoPct);
+      $('resumenBarraFill').style.width = `${usadoPct}%`;
+      $('resumenLinea2').textContent = `Tenés un ${librePct}% de espacio LIBRE`;
+    } else {
+      $('resumenBarraFill').style.width = '8%';
+      $('resumenLinea2').textContent = `${stats.total_mb} MB usados · Espacio ilimitado`;
+    }
     box.classList.remove('oculto');
   }
 
@@ -1288,6 +1294,10 @@
     $('tiendaWpp').value = formatoTelefono(t?.acceso?.whatsapp || t?.whatsapp || '');
     $('tiendaPass').value = t?.acceso?.password || '';
     $('tiendaColor').value = /^#[a-f\d]{6}$/i.test(t?.color_hex || '') ? t.color_hex : '#77b6d4';
+    $('tiendaLimiteMb').value = t ? Number(t.limite_mb ?? 2048) : 2048;
+    $('tiendaLimiteProds').value = t ? Number(t.limite_productos ?? 0) : 0;
+    $('tiendaLimiteFotos').value = t ? Number(t.limite_fotos ?? 0) : 0;
+    $('tiendaProtegerFotos').checked = Boolean(t?.proteger_fotos);
     $('tiendaActiva').checked = t ? Boolean(t.activo) : true;
     $('campoTiendaActiva').classList.toggle('oculto', !t);
     state.superModalCats = Array.isArray(t?.categorias_sugeridas) && t.categorias_sugeridas.length
@@ -1615,6 +1625,11 @@
     errEl.classList.add('oculto');
     const id = $('tiendaId').value;
     try {
+      const limite_mb = Math.max(0, Number($('tiendaLimiteMb').value) || 0);
+      const limite_productos = Math.max(0, Number($('tiendaLimiteProds').value) || 0);
+      const limite_fotos = Math.max(0, Number($('tiendaLimiteFotos').value) || 0);
+      const proteger_fotos = $('tiendaProtegerFotos').checked;
+
       if (id) {
         await api(`/api/super/clients/${encodeURIComponent(id)}`, {
           method: 'PATCH',
@@ -1624,6 +1639,10 @@
             password: $('tiendaPass').value.trim(),
             color_hex: $('tiendaColor').value,
             categorias_sugeridas: state.superModalCats,
+            limite_mb,
+            limite_productos,
+            limite_fotos,
+            proteger_fotos,
             activo: $('tiendaActiva').checked
           })
         });
@@ -1636,7 +1655,11 @@
             whatsapp: $('tiendaWpp').value.trim(),
             password: $('tiendaPass').value.trim(),
             color_hex: $('tiendaColor').value,
-            categorias_sugeridas: state.superModalCats
+            categorias_sugeridas: state.superModalCats,
+            limite_mb,
+            limite_productos,
+            limite_fotos,
+            proteger_fotos
           })
         });
       }
