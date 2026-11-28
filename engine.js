@@ -462,34 +462,36 @@
 
   function limpiarBarraDemo() {
     document.getElementById('demoBarraPreview')?.remove();
+    document.body.classList.remove('modo-demo-builder');
   }
 
   function renderDemoBuilder() {
     limpiarBarraDemo();
+    document.body.classList.add('modo-demo-builder');
     document.documentElement.style.setProperty('--marca', demoState.color);
     document.documentElement.style.setProperty('--sobre-marca', colorContraste(demoState.color));
-    $('tituloMarca').textContent = 'REVISTA';
-    $('lema').textContent = 'Catálogos digitales para tu negocio';
-    $('logo').classList.add('oculto');
     document.title = 'REVISTA · Probá tu catálogo digital';
     nav.classList.add('oculto');
 
     const wrap = nodo('div', 'demo-wrap');
 
     const hero = nodo('div', 'demo-hero');
-    hero.append(nodo('h1', '', 'Probá tu propio catálogo en 30 segundos'));
-    hero.append(nodo('p', '', 'Cargá hasta 4 productos de prueba desde tu galería y mirá al instante cómo se vería tu tienda en REVISTA.'));
+    hero.append(nodo('span', 'demo-brand-tag', 'REVISTA'));
+    hero.append(nodo('h1', '', 'Creá tu catálogo digital en 30 segundos'));
+    hero.append(nodo('p', '', 'Cargá hasta 4 productos desde tu galería y mirá al instante cómo se vería tu tienda real.'));
     wrap.append(hero);
 
     // Tarjeta 1: Tu tienda
     const cardTienda = nodo('div', 'demo-card');
-    cardTienda.append(nodo('h2', '', '1. Datos de tu negocio'));
+    const head1 = nodo('div', 'demo-card-head');
+    head1.append(nodo('h2', '', 'Datos de tu negocio'), nodo('span', 'demo-step-num', 'Paso 1'));
+    cardTienda.append(head1);
 
     const cNombre = nodo('label', 'demo-campo');
     cNombre.append(nodo('span', '', 'Nombre de tu tienda *'));
     const inpNombre = document.createElement('input');
     inpNombre.type = 'text';
-    inpNombre.placeholder = 'Ej: Boutique Sofía';
+    inpNombre.placeholder = 'Boutique Sofía';
     inpNombre.value = demoState.nombre;
     inpNombre.addEventListener('input', e => { demoState.nombre = e.target.value; });
     cNombre.append(inpNombre);
@@ -499,7 +501,7 @@
     const inpWpp = document.createElement('input');
     inpWpp.type = 'tel';
     inpWpp.inputMode = 'tel';
-    inpWpp.placeholder = 'Ej: 8888 9999';
+    inpWpp.placeholder = '8888 9999';
     inpWpp.value = demoState.whatsapp;
     inpWpp.addEventListener('input', e => { demoState.whatsapp = e.target.value; });
     cWpp.append(inpWpp);
@@ -542,7 +544,7 @@
     const btnLogo = nodo('button', 'demo-btn-secundario', demoState.logoUrl ? 'Cambiar logo' : '+ Subir logo');
     btnLogo.type = 'button';
     btnLogo.style.width = 'auto';
-    btnLogo.style.padding = '0 14px';
+    btnLogo.style.padding = '0 16px';
     const inpLogoFile = document.createElement('input');
     inpLogoFile.type = 'file';
     inpLogoFile.accept = 'image/*';
@@ -563,7 +565,11 @@
 
     // Tarjeta 2: Hasta 4 productos
     const cardProds = nodo('div', 'demo-card');
-    cardProds.append(nodo('h2', '', `2. Tus productos de prueba (${demoState.productos.length}/4)`));
+    const head2 = nodo('div', 'demo-card-head');
+    head2.append(nodo('h2', '', 'Tus productos de prueba'), nodo('span', 'demo-step-num', `${demoState.productos.length} / 4`));
+    cardProds.append(head2);
+
+    const SVG_CAM = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
 
     demoState.productos.forEach((p, idx) => {
       const item = nodo('div', 'demo-prod-item');
@@ -590,7 +596,7 @@
         im.alt = 'Foto';
         btnFoto.append(im);
       } else {
-        btnFoto.innerHTML = '<span>📷</span><span>Foto</span>';
+        btnFoto.innerHTML = `${SVG_CAM}<span>Subir foto</span>`;
       }
       const inpFoto = document.createElement('input');
       inpFoto.type = 'file';
@@ -647,7 +653,7 @@
     const errDemo = nodo('div', 'error oculto', '');
     wrap.append(errDemo);
 
-    const btnGenerar = nodo('button', 'demo-btn-primario', '✨ Ver mi catálogo REVISTA');
+    const btnGenerar = nodo('button', 'demo-btn-primario', 'Ver mi catálogo →');
     btnGenerar.type = 'button';
     btnGenerar.addEventListener('click', () => {
       errDemo.classList.add('oculto');
@@ -672,13 +678,14 @@
     wrap.append(btnGenerar);
 
     const foot = nodo('p', 'demo-footer-link');
-    foot.innerHTML = '¿Ya tenés tu tienda en REVISTA? <a href="/admin">Iniciar sesión →</a>';
+    foot.innerHTML = '¿Ya tenés tu tienda en REVISTA? <a href="/admin">Iniciar sesión</a>';
     wrap.append(foot);
 
     principal.replaceChildren(wrap);
   }
 
   function renderDemoPreview() {
+    document.body.classList.remove('modo-demo-builder');
     const nombreTienda = demoState.nombre.trim() || 'Mi Tienda';
     const productos = demoState.productos
       .filter(p => p.nombre.trim())
