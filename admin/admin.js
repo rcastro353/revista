@@ -759,8 +759,9 @@
       slot.addEventListener('click', () => {
         if (item?.subiendo) return;
         state.slotActivo = i;
-        $('inputFotoArchivo').value = '';
-        $('inputFotoArchivo').click();
+        const inp = i === 0 ? $('inputFotoMultiple') : $('inputFotoArchivo');
+        inp.value = '';
+        inp.click();
       });
       grid.append(slot);
     }
@@ -832,10 +833,7 @@
     document.body.style.overflow = '';
   }
 
-  async function manejarFotoProducto(event) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    const idx = state.slotActivo;
+  async function subirUnaFotoASlot(file, idx) {
     const anterior = state.fotosForm[idx];
     const preview = URL.createObjectURL(file);
     state.fotosForm[idx] = { url: preview, key: '', sizeLabel: '…', subiendo: true };
@@ -846,14 +844,33 @@
       const kb = Math.max(1, Math.round(jpg.size / 1024));
       const res = await subirImagenR2(jpg, 'product');
       state.fotosForm[idx] = { key: res.key, url: res.url, sizeLabel: `${kb} KB`, subiendo: false };
-      toast(`Foto ${idx + 1} subida (${kb} KB JPG)`);
+      return kb;
     } catch (err) {
       state.fotosForm[idx] = anterior || null;
-      toast(err.message || 'Error subiendo foto.');
+      toast(err.message || `Error subiendo foto ${idx + 1}.`);
+      return 0;
     } finally {
       URL.revokeObjectURL(preview);
       renderGridFotos();
     }
+  }
+
+  async function manejarFotoProducto(event) {
+    const lista = Array.from(event.target.files || []);
+    if (!lista.length) return;
+    const inicio = state.slotActivo;
+
+    if (inicio === 0 && lista.length > 1) {
+      const seleccion = lista.slice(0, 3);
+      if (lista.length > 3) toast('Se tomaron las primeras 3 fotos');
+      const resultados = await Promise.all(seleccion.map((f, idx) => subirUnaFotoASlot(f, idx)));
+      const ok = resultados.filter(Boolean).length;
+      if (ok) toast(`${ok} fotos subidas en orden`);
+      return;
+    }
+
+    const kb = await subirUnaFotoASlot(lista[0], inicio);
+    if (kb) toast(`Foto ${inicio + 1} subida (${kb} KB JPG)`);
   }
 
   async function guardarProducto(event) {
@@ -1480,6 +1497,7 @@
   $('btnNuevoProducto').addEventListener('click', () => abrirModalProducto(null));
   $('btnCerrarModalX').addEventListener('click', cerrarModalProducto);
   $('btnCancelarModal').addEventListener('click', cerrarModalProducto);
+  $('inputFotoMultiple').addEventListener('change', manejarFotoProducto);
   $('inputFotoArchivo').addEventListener('change', manejarFotoProducto);
   $('formProducto').addEventListener('submit', guardarProducto);
   $('prodPromocion').addEventListener('change', e => {

@@ -99,7 +99,7 @@ body.modo-demo-builder .encabezado { display: none; }
 .demo-prod-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 13px; font-weight: 750; color: #101828; }
 .demo-badge-req { font-size: 11px; font-weight: 700; color: #b42318; background: #fef3f2; padding: 3px 8px; border-radius: 999px; }
 .demo-badge-opt { font-size: 11px; font-weight: 700; color: #667085; background: #eef0f4; padding: 3px 8px; border-radius: 999px; }
-.demo-fotos-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+.demo-fotos-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 10px; }
 .demo-foto-wrap { position: relative; aspect-ratio: 1 / 1; }
 .demo-foto-slot { width: 100%; height: 100%; border-radius: 13px; border: 1.5px dashed #cbd5e1; background: #ffffff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 650; color: #667085; overflow: hidden; padding: 0; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
 .demo-foto-slot:hover { border-color: var(--marca); color: #101828; background: #fcfcfd; }

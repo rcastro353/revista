@@ -458,10 +458,9 @@
     logoUrl: '',
     categoriaActiva: '',
     productos: [
-      { nombre: '', precio: '', fotos: ['', '', ''] },
-      { nombre: '', precio: '', fotos: ['', '', ''] },
-      { nombre: '', precio: '', fotos: ['', '', ''] },
-      { nombre: '', precio: '', fotos: ['', '', ''] }
+      { nombre: '', precio: '', fotos: ['', ''] },
+      { nombre: '', precio: '', fotos: ['', ''] },
+      { nombre: '', precio: '', fotos: ['', ''] }
     ]
   };
 
@@ -483,7 +482,7 @@
     const hero = nodo('div', 'demo-hero');
     hero.append(nodo('span', 'demo-brand-tag', 'REVISTA'));
     hero.append(nodo('h1', '', 'Creá tu catálogo digital en 30 segundos'));
-    hero.append(nodo('p', '', 'Cargá hasta 4 productos desde tu galería y mirá al instante cómo se vería tu tienda real.'));
+    hero.append(nodo('p', '', 'Cargá 3 productos con 2 fotos cada uno desde tu galería y mirá al instante cómo se vería tu tienda real.'));
     wrap.append(hero);
 
     // Tarjeta 1: Tu tienda
@@ -659,26 +658,25 @@
     cardTienda.append(cNombre, cWpp, cColor, cLogo);
     wrap.append(cardTienda);
 
-    // Tarjeta 2: 4 productos fijos (2 obligatorios + 2 opcionales)
+    // Tarjeta 2: 3 productos obligatorios (2 fotos obligatorias cada uno)
     const cardProds = nodo('div', 'demo-card');
     const head2 = nodo('div', 'demo-card-head');
-    head2.append(nodo('h2', '', 'Tus productos de prueba'), nodo('span', 'demo-step-num', 'Paso 2'));
+    head2.append(nodo('h2', '', 'Tus 3 productos de prueba'), nodo('span', 'demo-step-num', 'Paso 2'));
     cardProds.append(head2);
 
     const SVG_PLUS = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 
     demoState.productos.forEach((p, idx) => {
-      const obligatorio = idx < 2;
       const item = nodo('div', 'demo-prod-item');
       const head = nodo('div', 'demo-prod-head');
       head.append(
         nodo('span', '', `Producto ${idx + 1}`),
-        nodo('span', obligatorio ? 'demo-badge-req' : 'demo-badge-opt', obligatorio ? 'Obligatorio · mín. 2 fotos' : 'Opcional')
+        nodo('span', 'demo-badge-req', 'Obligatorio · 2 fotos')
       );
       item.append(head);
 
       const gridFotos = nodo('div', 'demo-fotos-grid');
-      for (let j = 0; j < 3; j++) {
+      for (let j = 0; j < 2; j++) {
         const slotWrap = nodo('div', 'demo-foto-wrap');
         const urlFoto = p.fotos[j];
         const btnFoto = nodo('button', 'demo-foto-slot' + (urlFoto ? ' con-foto' : ''));
@@ -690,18 +688,25 @@
           im.alt = `Foto ${j + 1}`;
           btnFoto.append(im);
         } else {
-          const marcaReq = obligatorio && j < 2 ? ' *' : '';
-          btnFoto.innerHTML = `${SVG_PLUS}<span>Foto ${j + 1}${marcaReq}</span>`;
+          btnFoto.innerHTML = `${SVG_PLUS}<span>Foto ${j + 1} *</span>`;
         }
         const inpFoto = document.createElement('input');
         inpFoto.type = 'file';
         inpFoto.accept = 'image/*';
+        if (j === 0) inpFoto.multiple = true;
         inpFoto.className = 'oculto';
         inpFoto.addEventListener('change', e => {
-          const file = e.target.files?.[0];
-          if (!file) return;
-          if (p.fotos[j]) URL.revokeObjectURL(p.fotos[j]);
-          p.fotos[j] = URL.createObjectURL(file);
+          const files = Array.from(e.target.files || []);
+          if (!files.length) return;
+          if (j === 0 && files.length > 1) {
+            files.slice(0, 2).forEach((file, k) => {
+              if (p.fotos[k]) URL.revokeObjectURL(p.fotos[k]);
+              p.fotos[k] = URL.createObjectURL(file);
+            });
+          } else {
+            if (p.fotos[j]) URL.revokeObjectURL(p.fotos[j]);
+            p.fotos[j] = URL.createObjectURL(files[0]);
+          }
           renderDemoBuilder();
         });
         btnFoto.addEventListener('click', () => inpFoto.click());
@@ -725,7 +730,7 @@
       const filaNP = nodo('div', 'demo-prod-fila-np');
       const inNom = document.createElement('input');
       inNom.type = 'text';
-      inNom.placeholder = obligatorio ? 'Nombre del producto *' : 'Nombre del producto';
+      inNom.placeholder = 'Nombre del producto *';
       inNom.value = p.nombre;
       inNom.addEventListener('input', e => { p.nombre = e.target.value; });
 
@@ -756,11 +761,11 @@
         inpNombre.focus();
         return;
       }
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         const prod = demoState.productos[i];
         const cantFotos = prod.fotos.filter(Boolean).length;
         if (!prod.nombre.trim() || cantFotos < 2) {
-          errDemo.textContent = `Producto ${i + 1} es obligatorio: escribí su nombre y subí al menos 2 fotos.`;
+          errDemo.textContent = `Producto ${i + 1} es obligatorio: escribí su nombre y subí sus 2 fotos.`;
           errDemo.classList.remove('oculto');
           return;
         }
