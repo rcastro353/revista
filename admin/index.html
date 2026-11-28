@@ -12,8 +12,8 @@
   <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
   <link id="faviconLink" rel="icon" type="image/svg+xml" href="/admin/icon.svg">
   <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon.svg">
-  <link rel="stylesheet" href="/admin/admin.css?v=20261127-04">
-  <script src="/admin/admin.js?v=20261127-04" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261128-01">
+  <script src="/admin/admin.js?v=20261128-01" defer></script>
 </head>
 <body>
   <!-- Banner sin internet -->
@@ -242,19 +242,22 @@
         </div>
 
         <div class="card-seccion">
-          <h3>Identidad visual (tu app y catálogo)</h3>
-          <div class="grid-marca-assets">
-            <div class="asset-box" data-kind="logo">
-              <span class="asset-titulo">Logo</span>
-              <img id="prevLogo" class="asset-prev oculto" alt="Logo">
-              <span id="phLogo" class="asset-ph">Subir logo</span>
+          <h3>Identidad visual</h3>
+          <div id="gridMarcaAssets" class="grid-marca-assets">
+            <div class="asset-col">
+              <div class="asset-box" data-kind="logo">
+                <span class="asset-titulo">Logo</span>
+                <img id="prevLogo" class="asset-prev oculto" alt="Logo">
+                <span id="phLogo" class="asset-ph">Subir logo</span>
+              </div>
+              <button id="btnRestablecerLogo" type="button" class="btn-restablecer-logo oculto">↺ Restablecer</button>
             </div>
-            <div class="asset-box" data-kind="favicon">
+            <div id="boxAssetFavicon" class="asset-box oculto" data-kind="favicon">
               <span class="asset-titulo">Ícono (Favicon)</span>
               <img id="prevFavicon" class="asset-prev oculto" alt="Favicon">
               <span id="phFavicon" class="asset-ph">Subir ícono</span>
             </div>
-            <div class="asset-box" data-kind="splash">
+            <div id="boxAssetSplash" class="asset-box oculto" data-kind="splash">
               <span class="asset-titulo">Pantalla de carga</span>
               <img id="prevSplash" class="asset-prev oculto" alt="Pantalla de carga">
               <span id="phSplash" class="asset-ph">Subir imagen</span>
@@ -437,6 +440,28 @@
         <p id="tiendaError" class="alerta-error oculto" role="alert"></p>
         <button id="btnGuardarTienda" type="submit" class="btn-primario btn-bloque">Guardar tienda</button>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal Recorte Circular de Logo (estilo Instagram) -->
+  <div id="modalCropLogo" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="cropModalTitulo">
+    <div class="modal-sheet modal-sheet-chico">
+      <header class="modal-header">
+        <h2 id="cropModalTitulo">Ajustá tu logo</h2>
+        <button id="btnCerrarCropX" type="button" class="btn-cerrar-x" aria-label="Cerrar">×</button>
+      </header>
+      <div class="modal-body form-vertical crop-body">
+        <p class="texto-suave crop-ayuda">Arrastrá y acercá la imagen dentro del círculo para quitar bordes blancos.</p>
+        <div class="crop-stage-wrap">
+          <canvas id="cropCanvas" width="480" height="480" class="crop-canvas"></canvas>
+        </div>
+        <label class="crop-zoom-row">
+          <span>Zoom</span>
+          <input id="cropZoom" type="range" min="0.5" max="3" step="0.01" value="1">
+        </label>
+        <button id="btnConfirmarCropCircular" type="button" class="btn-primario btn-bloque">Usar logo circular</button>
+        <button id="btnLogoNoCircular" type="button" class="btn-link-suave">No es circular (subir forma original)</button>
+      </div>
     </div>
   </div>
 

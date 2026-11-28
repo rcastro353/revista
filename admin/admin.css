@@ -61,7 +61,6 @@ button { cursor: pointer; }
   max-width: min(72vw, 240px);
   max-height: 240px;
   object-fit: contain;
-  border-radius: 18px;
 }
 
 .spinner {
@@ -964,3 +963,59 @@ button { cursor: pointer; }
   padding: 2px 8px;
   border-radius: 999px;
 }
+
+.asset-col { display: flex; flex-direction: column; gap: 8px; }
+.grid-marca-assets.solo-logo { grid-template-columns: minmax(140px, 200px); justify-content: center; }
+.btn-restablecer-logo {
+  border: 1px solid var(--borde);
+  background: #fff;
+  color: #344054;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.btn-restablecer-logo:active { background: #f3f5f8; }
+
+/* Modal recorte circular de logo */
+.modal-sheet-chico { max-width: 420px; }
+.crop-body { align-items: center; text-align: center; gap: 14px; }
+.crop-ayuda { margin: 0; font-size: 13px; }
+.crop-stage-wrap {
+  width: 240px;
+  height: 240px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #101828;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.16);
+}
+.crop-canvas {
+  width: 240px;
+  height: 240px;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+.crop-canvas:active { cursor: grabbing; }
+.crop-zoom-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #475467;
+}
+.crop-zoom-row input[type="range"] { flex: 1; accent-color: var(--marca); }
+.btn-link-suave {
+  border: 0;
+  background: transparent;
+  color: #667085;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: underline;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+

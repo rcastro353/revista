@@ -227,7 +227,7 @@ async function handleListaClientes(request, env) {
 
 async function handleBrand(slug, request, env) {
   const c = await env.DB.prepare(
-    'SELECT slug, nombre, color_hex, logo_url, favicon_url, splash_url FROM clients WHERE lower(slug) = ? LIMIT 1'
+    'SELECT slug, nombre, color_hex, logo_url, logo_circular, favicon_url, splash_url FROM clients WHERE lower(slug) = ? LIMIT 1'
   ).bind(slug).first();
   if (!c) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
   const r2 = env.R2_PUBLIC_URL || '';
@@ -236,6 +236,7 @@ async function handleBrand(slug, request, env) {
     nombre: c.nombre,
     color: c.color_hex || '#77b6d4',
     logo: resolverFoto(c.logo_url, r2),
+    logo_circular: c.logo_circular !== 0,
     favicon: resolverFoto(c.favicon_url, r2),
     splash: resolverFoto(c.splash_url, r2)
   }, 200, request, env);
@@ -280,7 +281,7 @@ async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
 
   try {
     const cliente = await env.DB.prepare(
-      `SELECT id, slug, nombre, activo, color_hex, whatsapp, logo_url, favicon_url, splash_url
+      `SELECT id, slug, nombre, activo, color_hex, whatsapp, logo_url, logo_circular, favicon_url, splash_url
        FROM clients WHERE lower(slug) = ? LIMIT 1`
     ).bind(slug).first();
 
@@ -297,6 +298,7 @@ async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
           slug: String(cliente.slug).trim(),
           color: String(cliente.color_hex || '#77b6d4').trim(),
           logo: resolverFoto(cliente.logo_url, r2Base),
+          logo_circular: cliente.logo_circular !== 0,
           favicon: resolverFoto(cliente.favicon_url, r2Base)
         }
       }, 503, request, env);
@@ -320,6 +322,7 @@ async function handleCatalogoCliente(slug, nocache, isPing, request, env, ctx) {
         color: String(cliente.color_hex || '#77b6d4').trim(),
         whatsapp: String(cliente.whatsapp || '').trim(),
         logo: resolverFoto(cliente.logo_url, r2Base),
+        logo_circular: cliente.logo_circular !== 0,
         favicon: resolverFoto(cliente.favicon_url, r2Base),
         splash: resolverFoto(cliente.splash_url, r2Base)
       },
@@ -470,7 +473,25 @@ async function resolverTiendaPermitida(user, slugSolicitado, env) {
   return await env.DB.prepare('SELECT * FROM clients WHERE id = ? LIMIT 1').bind(user.client_id).first();
 }
 
+function parseLogoHistory(raw, fallbackKey = '', fallbackCircular = true) {
+  const arr = parseJsonArray(raw);
+  const out = [];
+  for (const item of arr) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ key: item.trim(), circular: true });
+    } else if (item && typeof item === 'object' && String(item.key || '').trim()) {
+      out.push({ key: String(item.key).trim(), circular: item.circular !== false });
+    }
+  }
+  const fb = String(fallbackKey || '').trim();
+  if (!out.length && fb) {
+    out.push({ key: fb, circular: Boolean(fallbackCircular) });
+  }
+  return out;
+}
+
 function mapClientAdmin(c, r2Base) {
+  const hist = parseLogoHistory(c.logo_history, c.logo_url, c.logo_circular !== 0);
   return {
     id: c.id,
     slug: c.slug,
@@ -480,6 +501,9 @@ function mapClientAdmin(c, r2Base) {
     whatsapp: c.whatsapp || '',
     logo_key: c.logo_url || '',
     logo_url: resolverFoto(c.logo_url, r2Base),
+    logo_circular: c.logo_circular !== 0,
+    logo_history: hist.map(h => ({ key: h.key, url: resolverFoto(h.key, r2Base), circular: h.circular })),
+    can_restore_logo: hist.length > 1,
     favicon_key: c.favicon_url || '',
     favicon_url: resolverFoto(c.favicon_url, r2Base),
     splash_key: c.splash_url || '',
@@ -828,6 +852,10 @@ async function handleUpload(user, request, env) {
   const ext = ALLOWED_MIME.get(mime);
   if (!ext) return jsonResp({ error: 'Formato no permitido. Usá JPG o PNG.' }, 400, request, env);
 
+  if (['favicon', 'splash'].includes(kind) && user.role !== 'superadmin') {
+    return jsonResp({ error: 'Solo el Super Admin puede cambiar el ícono o la pantalla de carga.' }, 403, request, env);
+  }
+
   const buffer = await file.arrayBuffer();
   if (!buffer.byteLength || buffer.byteLength > MAX_UPLOAD_BYTES) {
     return jsonResp({ error: 'Imagen vacía o mayor a 8 MB.' }, 413, request, env);
@@ -858,23 +886,68 @@ async function handleUpdateSettings(user, request, env) {
   const tienda = await resolverTiendaPermitida(user, body.slug || '', env);
   if (!tienda) return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
 
+  const esSuper = user.role === 'superadmin';
   const r2Base = env.R2_PUBLIC_URL || '';
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '').trim())
     ? String(body.color_hex).trim() : tienda.color_hex;
   const whatsapp = body.whatsapp !== undefined ? normalizarWhatsApp(body.whatsapp) : tienda.whatsapp;
   const logoKey = body.logo_key !== undefined ? String(body.logo_key || '').trim() : tienda.logo_url;
-  const faviconKey = body.favicon_key !== undefined ? String(body.favicon_key || '').trim() : tienda.favicon_url;
-  const splashKey = body.splash_key !== undefined ? String(body.splash_key || '').trim() : tienda.splash_url;
+  const logoCircular = body.logo_circular !== undefined ? (body.logo_circular ? 1 : 0) : (tienda.logo_circular !== 0 ? 1 : 0);
+  const faviconKey = esSuper && body.favicon_key !== undefined ? String(body.favicon_key || '').trim() : tienda.favicon_url;
+  const splashKey = esSuper && body.splash_key !== undefined ? String(body.splash_key || '').trim() : tienda.splash_url;
   const cats = Array.isArray(body.categorias_sugeridas)
     ? JSON.stringify(body.categorias_sugeridas.map(c => String(c || '').trim()).filter(Boolean))
     : tienda.categorias_sugeridas;
 
+  // Historial máximo de 3 logos (si entra un 4to, borra el más antiguo de R2)
+  let hist = parseLogoHistory(tienda.logo_history, tienda.logo_url, tienda.logo_circular !== 0);
+  if (logoKey && logoKey !== tienda.logo_url) {
+    hist = hist.filter(h => h.key !== logoKey);
+    hist.push({ key: logoKey, circular: Boolean(logoCircular) });
+    while (hist.length > 3) {
+      const viejo = hist.shift();
+      if (viejo?.key && viejo.key !== logoKey && viejo.key !== faviconKey && viejo.key !== splashKey && !/^https?:\/\//i.test(viejo.key)) {
+        try { await env.FOTOS.delete(viejo.key); } catch {}
+      }
+    }
+  } else if (logoKey && hist.length && hist[hist.length - 1].key === logoKey) {
+    hist[hist.length - 1].circular = Boolean(logoCircular);
+  }
+
   await env.DB.prepare(
     `UPDATE clients SET
-      color_hex = ?, whatsapp = ?, logo_url = ?, favicon_url = ?, splash_url = ?,
+      color_hex = ?, whatsapp = ?, logo_url = ?, logo_circular = ?, logo_history = ?,
+      favicon_url = ?, splash_url = ?,
       categorias_sugeridas = ?, updated_at = datetime('now')
      WHERE id = ?`
-  ).bind(color, whatsapp, logoKey, faviconKey, splashKey, cats, tienda.id).run();
+  ).bind(color, whatsapp, logoKey, logoCircular, JSON.stringify(hist), faviconKey, splashKey, cats, tienda.id).run();
+
+  await purgarCacheCatalogo(tienda.slug, request);
+  const actualizada = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(tienda.id).first();
+  return jsonResp({ ok: true, cliente: mapClientAdmin(actualizada, r2Base) }, 200, request, env);
+}
+
+async function handleRestoreLogo(user, request, env) {
+  const body = await request.json().catch(() => ({}));
+  const tienda = await resolverTiendaPermitida(user, body.slug || '', env);
+  if (!tienda) return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
+
+  const r2Base = env.R2_PUBLIC_URL || '';
+  const hist = parseLogoHistory(tienda.logo_history, tienda.logo_url, tienda.logo_circular !== 0);
+  if (hist.length <= 1) {
+    return jsonResp({ error: 'No hay un logo anterior guardado para restablecer.' }, 400, request, env);
+  }
+
+  const descartado = hist.pop();
+  const anterior = hist[hist.length - 1];
+
+  if (descartado?.key && descartado.key !== anterior.key && descartado.key !== tienda.favicon_url && descartado.key !== tienda.splash_url && !/^https?:\/\//i.test(descartado.key)) {
+    try { await env.FOTOS.delete(descartado.key); } catch {}
+  }
+
+  await env.DB.prepare(
+    `UPDATE clients SET logo_url = ?, logo_circular = ?, logo_history = ?, updated_at = datetime('now') WHERE id = ?`
+  ).bind(anterior.key, anterior.circular ? 1 : 0, JSON.stringify(hist), tienda.id).run();
 
   await purgarCacheCatalogo(tienda.slug, request);
   const actualizada = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(tienda.id).first();
@@ -1202,6 +1275,7 @@ export default {
         if (path === '/api/admin/products' && method === 'POST') return await handleCreateProduct(user, request, env);
         if (path === '/api/admin/upload' && method === 'POST') return await handleUpload(user, request, env);
         if (path === '/api/admin/settings' && method === 'PATCH') return await handleUpdateSettings(user, request, env);
+        if (path === '/api/admin/logo/restore' && method === 'POST') return await handleRestoreLogo(user, request, env);
 
         const matchRestorePhoto = path.match(/^\/api\/admin\/trash-photos\/([^/]+)\/restore$/);
         if (matchRestorePhoto && method === 'POST') {

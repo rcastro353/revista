@@ -155,7 +155,7 @@
         background_color: '#ffffff',
         theme_color: color,
         icons: [
-          { src: favicon, sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+          { src: favicon, sizes: '512x512', type: 'image/png', purpose: 'any' }
         ]
       };
       const blob = new Blob([JSON.stringify(manifestObj)], { type: 'application/manifest+json' });
@@ -286,7 +286,7 @@
     }
     const usadoPct = Math.min(100, Math.max(1, Math.round((stats.total_mb / CUOTA_MB) * 100)));
     const librePct = Math.max(0, 100 - usadoPct);
-    $('resumenLinea1').textContent = `Tienes ${stats.productos} productos · ${stats.fotos} fotos`;
+    $('resumenLinea1').textContent = `${stats.productos} productos · ${stats.fotos} fotos`;
     $('resumenBarraFill').style.width = `${usadoPct}%`;
     $('resumenLinea2').textContent = `Tenés un ${librePct}% de espacio LIBRE`;
     box.classList.remove('oculto');
@@ -952,10 +952,16 @@
   function cargarFormConfig() {
     const c = state.cliente;
     if (!c) return;
+    const esSuper = state.user?.role === 'superadmin';
     $('cfgWhatsapp').value = formatoTelefono(c.whatsapp);
     const hex = /^#[a-f\d]{6}$/i.test(c.color_hex) ? c.color_hex : '#77b6d4';
     $('cfgColorPicker').value = hex;
     $('cfgColorHex').value = hex;
+
+    $('boxAssetFavicon').classList.toggle('oculto', !esSuper);
+    $('boxAssetSplash').classList.toggle('oculto', !esSuper);
+    $('gridMarcaAssets').classList.toggle('solo-logo', !esSuper);
+    $('btnRestablecerLogo').classList.toggle('oculto', !c.can_restore_logo);
 
     const setPrev = (imgId, phId, url) => {
       if (url) { $(imgId).src = url; $(imgId).classList.remove('oculto'); $(phId).classList.add('oculto'); }
@@ -966,10 +972,157 @@
     setPrev('prevSplash', 'phSplash', c.splash_url);
   }
 
+  // --- Recorte circular de logo estilo Instagram ---
+  const cropState = {
+    file: null,
+    img: null,
+    url: '',
+    scale: 1,
+    baseScale: 1,
+    offsetX: 0,
+    offsetY: 0,
+    dragging: false,
+    startX: 0,
+    startY: 0
+  };
+
+  function cerrarCropLogo() {
+    $('modalCropLogo').classList.add('oculto');
+    if (cropState.url) { URL.revokeObjectURL(cropState.url); cropState.url = ''; }
+    cropState.file = null;
+    cropState.img = null;
+  }
+
+  function dibujarCropCanvas() {
+    const canvas = $('cropCanvas');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+
+    if (cropState.img) {
+      const s = cropState.baseScale * cropState.scale;
+      const dw = cropState.img.naturalWidth * s;
+      const dh = cropState.img.naturalHeight * s;
+      const dx = (W - dw) / 2 + cropState.offsetX;
+      const dy = (H - dh) / 2 + cropState.offsetY;
+      ctx.drawImage(cropState.img, dx, dy, dw, dh);
+    }
+
+    // Máscara oscura exterior dejando el círculo brillante al centro (estilo Instagram)
+    const r = W * 0.44;
+    ctx.save();
+    ctx.fillStyle = 'rgba(16, 24, 40, 0.58)';
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    ctx.arc(W / 2, H / 2, r, 0, Math.PI * 2, true);
+    ctx.fill('evenodd');
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function abrirCropLogo(file) {
+    cerrarCropLogo();
+    cropState.file = file;
+    cropState.url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      cropState.img = img;
+      const W = $('cropCanvas').width;
+      const r = W * 0.44;
+      const minSide = Math.min(img.naturalWidth, img.naturalHeight) || 1;
+      cropState.baseScale = (r * 2) / minSide;
+      cropState.scale = 1;
+      cropState.offsetX = 0;
+      cropState.offsetY = 0;
+      $('cropZoom').value = '1';
+      $('modalCropLogo').classList.remove('oculto');
+      dibujarCropCanvas();
+    };
+    img.onerror = () => {
+      cerrarCropLogo();
+      toast('No se pudo leer esa imagen.');
+    };
+    img.src = cropState.url;
+  }
+
+  function exportarLogoCircularBlob() {
+    return new Promise((resolve, reject) => {
+      if (!cropState.img) return reject(new Error('Sin imagen'));
+      const OUT = 512;
+      const W = $('cropCanvas').width;
+      const rPreview = W * 0.44;
+      const ratio = OUT / (rPreview * 2);
+
+      const off = document.createElement('canvas');
+      off.width = OUT;
+      off.height = OUT;
+      const ctx = off.getContext('2d');
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(OUT / 2, OUT / 2, OUT / 2, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+
+      const s = cropState.baseScale * cropState.scale * ratio;
+      const dw = cropState.img.naturalWidth * s;
+      const dh = cropState.img.naturalHeight * s;
+      const dx = (OUT - dw) / 2 + cropState.offsetX * ratio;
+      const dy = (OUT - dh) / 2 + cropState.offsetY * ratio;
+      ctx.drawImage(cropState.img, dx, dy, dw, dh);
+      ctx.restore();
+
+      off.toBlob(blob => {
+        if (!blob) return reject(new Error('No se pudo recortar el logo.'));
+        resolve(new File([blob], 'logo.png', { type: 'image/png' }));
+      }, 'image/png');
+    });
+  }
+
+  async function subirLogoFinal(fileToUpload, esCircular) {
+    const btnC = $('btnConfirmarCropCircular');
+    const btnN = $('btnLogoNoCircular');
+    btnC.disabled = true;
+    btnN.disabled = true;
+    toast('Subiendo logo…');
+    try {
+      const res = await subirImagenR2(fileToUpload, 'logo');
+      const upd = await api('/api/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          slug: state.cliente.slug,
+          logo_key: res.key,
+          logo_circular: Boolean(esCircular)
+        })
+      });
+      state.cliente = upd.cliente;
+      aplicarBrandingApp(state.cliente);
+      cargarFormConfig();
+      cerrarCropLogo();
+      toast('Logo actualizado');
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btnC.disabled = false;
+      btnN.disabled = false;
+    }
+  }
+
   async function manejarAssetMarca(event) {
     const file = event.target.files?.[0];
     if (!file || !state.assetKindActivo) return;
     const kind = state.assetKindActivo;
+    if (kind === 'logo') {
+      abrirCropLogo(file);
+      return;
+    }
     toast(`Subiendo ${kind}…`);
     try {
       const res = await subirImagenR2(file, kind);
@@ -1347,6 +1500,60 @@
     });
   });
   $('inputAssetArchivo').addEventListener('change', manejarAssetMarca);
+
+  $('btnRestablecerLogo').addEventListener('click', async () => {
+    const btn = $('btnRestablecerLogo');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/admin/logo/restore', {
+        method: 'POST',
+        body: JSON.stringify({ slug: state.cliente.slug })
+      });
+      state.cliente = res.cliente;
+      aplicarBrandingApp(state.cliente);
+      cargarFormConfig();
+      toast('Logo anterior restablecido');
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; }
+  });
+
+  // Eventos del recortador circular de logo
+  $('btnCerrarCropX').addEventListener('click', cerrarCropLogo);
+  $('cropZoom').addEventListener('input', e => {
+    cropState.scale = Number(e.target.value) || 1;
+    dibujarCropCanvas();
+  });
+  const cropCanvasEl = $('cropCanvas');
+  cropCanvasEl.addEventListener('pointerdown', e => {
+    cropState.dragging = true;
+    cropState.startX = e.clientX;
+    cropState.startY = e.clientY;
+    cropCanvasEl.setPointerCapture(e.pointerId);
+  });
+  cropCanvasEl.addEventListener('pointermove', e => {
+    if (!cropState.dragging) return;
+    const rect = cropCanvasEl.getBoundingClientRect();
+    const factor = cropCanvasEl.width / (rect.width || 240);
+    cropState.offsetX += (e.clientX - cropState.startX) * factor;
+    cropState.offsetY += (e.clientY - cropState.startY) * factor;
+    cropState.startX = e.clientX;
+    cropState.startY = e.clientY;
+    dibujarCropCanvas();
+  });
+  const finDragCrop = () => { cropState.dragging = false; };
+  cropCanvasEl.addEventListener('pointerup', finDragCrop);
+  cropCanvasEl.addEventListener('pointercancel', finDragCrop);
+
+  $('btnConfirmarCropCircular').addEventListener('click', async () => {
+    try {
+      const fileRecortado = await exportarLogoCircularBlob();
+      await subirLogoFinal(fileRecortado, true);
+    } catch (err) { toast(err.message); }
+  });
+  $('btnLogoNoCircular').addEventListener('click', async () => {
+    if (!cropState.file) return;
+    await subirLogoFinal(cropState.file, false);
+  });
   $('formConfig').addEventListener('submit', async e => {
     e.preventDefault();
     const btn = $('btnGuardarConfig');

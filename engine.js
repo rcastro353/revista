@@ -93,6 +93,7 @@
     const logo = $('logo');
     if (cliente.logo) {
       logo.src = cliente.logo;
+      logo.classList.toggle('logo-libre', cliente.logo_circular === false);
       logo.classList.remove('oculto');
       logo.onerror = () => logo.classList.add('oculto');
     } else logo.classList.add('oculto');
@@ -190,6 +191,7 @@
       categorias,
       conf: {
         logo: urlImagen(c.logo),
+        logo_circular: c.logo_circular !== false,
         favicon: urlImagen(c.favicon),
         color: formatoColor(c.color),
         whatsapp: numeroWhatsApp(c.whatsapp)
@@ -509,6 +511,29 @@
     inpWpp.addEventListener('input', e => { demoState.whatsapp = e.target.value; });
     cWpp.append(inpWpp);
 
+    const hexToHsl = (hexStr) => {
+      const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hexStr || '');
+      if (!m) return { h: 200, s: 52, l: 65 };
+      const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      let h = 0, s = 0, l = (max + min) / 2;
+      if (max !== min) {
+        const d = max - min;
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+        else if (max === g) h = ((b - r) / d + 2) / 6;
+        else h = ((r - g) / d + 4) / 6;
+      }
+      return { h: Math.round(h * 360), s: Math.round(s * 100), l: Math.round(l * 100) };
+    };
+    const hslToHex = (h, s, l) => {
+      s /= 100; l /= 100;
+      const k = n => (n + h / 30) % 12;
+      const a = s * Math.min(l, 1 - l);
+      const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1))))).toString(16).padStart(2, '0');
+      return `#${f(0)}${f(8)}${f(4)}`;
+    };
+
     const cColor = nodo('div', 'demo-campo');
     cColor.append(nodo('span', '', 'Color de tu marca'));
     const filaColores = nodo('div', 'demo-colores');
@@ -524,16 +549,84 @@
       });
       filaColores.append(sw);
     }
-    const inpColor = document.createElement('input');
-    inpColor.type = 'color';
-    inpColor.className = 'demo-color-input';
-    inpColor.value = demoState.color;
-    inpColor.addEventListener('input', e => {
-      demoState.color = e.target.value;
-      document.documentElement.style.setProperty('--marca', demoState.color);
-    });
-    filaColores.append(inpColor);
     cColor.append(filaColores);
+
+    const colorBar = nodo('div', 'demo-color-bar');
+    const prevColorBtn = nodo('button', 'demo-color-preview');
+    prevColorBtn.type = 'button';
+    prevColorBtn.style.background = demoState.color;
+    prevColorBtn.setAttribute('aria-label', 'Personalizar color');
+
+    const inpHex = document.createElement('input');
+    inpHex.type = 'text';
+    inpHex.className = 'demo-color-hex';
+    inpHex.maxLength = 7;
+    inpHex.placeholder = '#77B6D4';
+    inpHex.value = demoState.color.toUpperCase();
+
+    const btnTogglePanel = nodo('button', 'demo-color-toggle', demoState.colorPanelAbierto ? 'Listo' : 'Más tonos');
+    btnTogglePanel.type = 'button';
+
+    colorBar.append(prevColorBtn, inpHex, btnTogglePanel);
+    cColor.append(colorBar);
+
+    const hslActual = hexToHsl(demoState.color);
+    const panelColor = nodo('div', 'demo-color-panel' + (demoState.colorPanelAbierto ? '' : ' oculto'));
+
+    const rowHue = nodo('label', 'demo-slider-row');
+    rowHue.append(nodo('span', '', 'Tono'));
+    const inpHue = document.createElement('input');
+    inpHue.type = 'range';
+    inpHue.className = 'demo-hue-range';
+    inpHue.min = '0';
+    inpHue.max = '360';
+    inpHue.value = String(hslActual.h);
+    rowHue.append(inpHue);
+
+    const rowLight = nodo('label', 'demo-slider-row');
+    rowLight.append(nodo('span', '', 'Brillo'));
+    const inpLight = document.createElement('input');
+    inpLight.type = 'range';
+    inpLight.className = 'demo-light-range';
+    inpLight.min = '18';
+    inpLight.max = '82';
+    inpLight.value = String(Math.max(18, Math.min(82, hslActual.l)));
+    rowLight.append(inpLight);
+
+    const aplicarColorDemo = (nuevoHex, actualizarHexInput = true) => {
+      demoState.color = nuevoHex;
+      document.documentElement.style.setProperty('--marca', nuevoHex);
+      document.documentElement.style.setProperty('--sobre-marca', colorContraste(nuevoHex));
+      prevColorBtn.style.background = nuevoHex;
+      if (actualizarHexInput) inpHex.value = nuevoHex.toUpperCase();
+    };
+    const desdeSliders = () => {
+      const h = Number(inpHue.value) || 0;
+      const l = Number(inpLight.value) || 50;
+      aplicarColorDemo(hslToHex(h, 68, l), true);
+    };
+    inpHue.addEventListener('input', desdeSliders);
+    inpLight.addEventListener('input', desdeSliders);
+    inpHex.addEventListener('input', e => {
+      let v = e.target.value.trim();
+      if (v && !v.startsWith('#')) v = '#' + v;
+      if (/^#[a-f\d]{6}$/i.test(v)) {
+        aplicarColorDemo(v.toLowerCase(), false);
+        const h2 = hexToHsl(v);
+        inpHue.value = String(h2.h);
+        inpLight.value = String(Math.max(18, Math.min(82, h2.l)));
+      }
+    });
+    const togglePanelColor = () => {
+      demoState.colorPanelAbierto = !demoState.colorPanelAbierto;
+      panelColor.classList.toggle('oculto', !demoState.colorPanelAbierto);
+      btnTogglePanel.textContent = demoState.colorPanelAbierto ? 'Listo' : 'Más tonos';
+    };
+    prevColorBtn.addEventListener('click', togglePanelColor);
+    btnTogglePanel.addEventListener('click', togglePanelColor);
+
+    panelColor.append(rowHue, rowLight);
+    cColor.append(panelColor);
 
     const cLogo = nodo('div', 'demo-campo');
     cLogo.append(nodo('span', '', 'Logo (opcional)'));
