@@ -42,6 +42,7 @@
   // --- Solo con internet ---
   function actualizarEstadoRed() {
     $('bannerOffline').classList.toggle('oculto', navigator.onLine !== false);
+    if (state.cliente?.slug) verificarCatalogoOnline(false);
   }
   window.addEventListener('online', actualizarEstadoRed);
   window.addEventListener('offline', actualizarEstadoRed);
@@ -230,9 +231,8 @@
 
     if (navigator.onLine === false) {
       pill.className = 'estado-pill offline';
-      pill.textContent = '● Sin internet';
-      btnRep.classList.remove('oculto');
-      if (forzarRecarga) toast('Tu teléfono no tiene internet');
+      pill.textContent = '● Vos estás sin Internet';
+      btnRep.classList.add('oculto');
       return;
     }
 
@@ -251,7 +251,7 @@
         clearTimeout(timer);
       }
 
-      if (!respApi.ok || !respWeb.ok) throw new Error();
+      if (!respApi.ok || !respWeb.ok) throw Object.assign(new Error('server'), { serverError: true });
       const [d, htmlWeb] = await Promise.all([respApi.json(), respWeb.text()]);
       const apiOk = Boolean(d?.cliente?.slug);
       const webOk = typeof htmlWeb === 'string' && htmlWeb.includes('id="principal"');
@@ -261,12 +261,20 @@
         pill.textContent = '● Todo funciona bien';
         btnRep.classList.add('oculto');
         if (forzarRecarga) toast('Catálogo y base de datos verificados');
-      } else throw new Error();
-    } catch {
+      } else {
+        throw Object.assign(new Error('server'), { serverError: true });
+      }
+    } catch (err) {
       pill.className = 'estado-pill offline';
-      pill.textContent = '● Revisar conexión';
-      btnRep.classList.remove('oculto');
-      if (forzarRecarga) toast('No se pudo reconectar todavía');
+      const sinRed = navigator.onLine === false || !err?.serverError;
+      if (sinRed) {
+        pill.textContent = '● Vos estás sin Internet';
+        btnRep.classList.add('oculto');
+      } else {
+        pill.textContent = '● Revisar catálogo';
+        btnRep.classList.remove('oculto');
+        if (forzarRecarga) toast('No se pudo reconectar todavía');
+      }
     }
   }
 
