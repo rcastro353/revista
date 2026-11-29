@@ -238,14 +238,29 @@
 
     try {
       const extra = forzarRecarga ? '&nocache=1' : '';
-      const resp = await fetch(`${API_BASE}/api/catalog?cliente=${encodeURIComponent(state.cliente.slug)}&ping=1${extra}`);
-      if (!resp.ok) throw new Error();
-      const d = await resp.json();
-      if (d?.cliente?.slug) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const slugEnc = encodeURIComponent(state.cliente.slug);
+      let respApi, respWeb;
+      try {
+        [respApi, respWeb] = await Promise.all([
+          fetch(`${API_BASE}/api/catalog?cliente=${slugEnc}&ping=1${extra}`, { signal: ctrl.signal }),
+          fetch(`/${slugEnc}`, { cache: 'no-store', signal: ctrl.signal })
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!respApi.ok || !respWeb.ok) throw new Error();
+      const [d, htmlWeb] = await Promise.all([respApi.json(), respWeb.text()]);
+      const apiOk = Boolean(d?.cliente?.slug);
+      const webOk = typeof htmlWeb === 'string' && htmlWeb.includes('id="principal"');
+
+      if (apiOk && webOk) {
         pill.className = 'estado-pill online';
         pill.textContent = '● Todo funciona bien';
         btnRep.classList.add('oculto');
-        if (forzarRecarga) toast('Catálogo regenerado para todos los visitantes');
+        if (forzarRecarga) toast('Catálogo y base de datos verificados');
       } else throw new Error();
     } catch {
       pill.className = 'estado-pill offline';
