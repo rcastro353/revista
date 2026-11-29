@@ -4,7 +4,7 @@
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
 const CONSERVAR_SEGUNDOS = 7 * 24 * 60 * 60;
-const JWT_EXP_SEC = 30 * 24 * 60 * 60; // 30 días de sesión en iPhone / tablets
+const JWT_EXP_SEC = 180 * 24 * 60 * 60; // 6 meses (180 días) de sesión en iPhone / tablets / PC
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const ALLOWED_MIME = new Map([
   ['image/jpeg', 'jpg'],
