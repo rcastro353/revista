@@ -12,6 +12,10 @@ database_id = "b9ee1598-0323-4a71-a775-9991acffea5b"
 binding = "FOTOS"
 bucket_name = "revista-fotos"
 
+[[r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "revista-backups"
+
 [triggers]
 crons = ["0 9 * * *"]
 

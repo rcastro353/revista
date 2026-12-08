@@ -650,7 +650,6 @@ async function handleBootstrap(user, url, request, env) {
 
   const r2Base = env.R2_PUBLIC_URL || '';
   const hoy = fechaNicaraguaISO();
-  const mesPrefix = hoy.slice(0, 7) + '%';
 
   const [prodsRes, trashRes, trashPhotosRes, visHoyRes, visMesRes] = await Promise.all([
     env.DB.prepare(
@@ -751,20 +750,19 @@ async function handleCreateProduct(user, request, env) {
   if (!Number.isFinite(precio) || precio <= 0) return jsonResp({ error: 'Indicá un precio válido.' }, 400, request, env);
   if (!cat1) return jsonResp({ error: 'Elegí al menos 1 categoría.' }, 400, request, env);
 
+  const promocion = body.promocion ? 1 : 0;
+  const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
+    ? Number(body.precio_descuento) : null;
+  if (promocion && !(descuento > 0)) {
+    return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
+  }
+
   const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
   const r2Base = env.R2_PUBLIC_URL || '';
   let fotos = (Array.isArray(body.fotos) ? body.fotos : [])
     .map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '')
     .filter(Boolean).slice(0, 3);
   fotos = await renombrarFotosProducto(env, tienda.slug, cat1, codigo, fotos);
-
-  const promocion = body.promocion ? 1 : 0;
-  const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
-    ? Number(body.precio_descuento) : null;
-
-  if (promocion && !(descuento > 0)) {
-    return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
-  }
 
   const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(orden), 0) AS m FROM products WHERE client_id = ?')
     .bind(tienda.id).first();
@@ -822,6 +820,13 @@ async function handleUpdateProduct(user, prodId, request, env) {
   if (!Number.isFinite(precio) || precio <= 0) return jsonResp({ error: 'Indicá un precio válido.' }, 400, request, env);
   if (!cat1) return jsonResp({ error: 'Elegí al menos 1 categoría.' }, 400, request, env);
 
+  const promocion = body.promocion ? 1 : 0;
+  const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
+    ? Number(body.precio_descuento) : null;
+  if (promocion && !(descuento > 0)) {
+    return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
+  }
+
   const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
   let fotosNuevas = Array.isArray(body.fotos)
     ? body.fotos.map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '').filter(Boolean).slice(0, 3)
@@ -840,13 +845,6 @@ async function handleUpdateProduct(user, prodId, request, env) {
 
   if (tienda?.slug) {
     fotosNuevas = await renombrarFotosProducto(env, tienda.slug, cat1, codigo, fotosNuevas);
-  }
-
-  const promocion = body.promocion ? 1 : 0;
-  const descuento = promocion && body.precio_descuento !== '' && body.precio_descuento != null
-    ? Number(body.precio_descuento) : null;
-  if (promocion && !(descuento > 0)) {
-    return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
   }
 
   await env.DB.prepare(
@@ -892,12 +890,21 @@ async function handleSoftDeleteProduct(user, prodId, request, env) {
 }
 
 async function handleRestoreProduct(user, prodId, request, env) {
-  const existente = await env.DB.prepare('SELECT id, client_id FROM products WHERE id = ? LIMIT 1').bind(prodId).first();
+  const existente = await env.DB.prepare('SELECT id, client_id, deleted_at FROM products WHERE id = ? LIMIT 1').bind(prodId).first();
   if (!existente) return jsonResp({ error: 'Producto no encontrado.' }, 404, request, env);
   if (user.role !== 'superadmin' && existente.client_id !== user.client_id) {
     return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
   }
-  const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(existente.client_id).first();
+  const tienda = await env.DB.prepare('SELECT id, slug, limite_productos FROM clients WHERE id = ?').bind(existente.client_id).first();
+  const limProds = Number(tienda?.limite_productos || 0);
+  if (existente.deleted_at && limProds > 0) {
+    const cntRow = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM products WHERE client_id = ? AND deleted_at IS NULL'
+    ).bind(existente.client_id).first();
+    if (Number(cntRow?.n || 0) >= limProds) {
+      return jsonResp({ error: `Alcanzaste el límite de ${limProds} productos de tu plan. Eliminá otro antes de restaurar.` }, 403, request, env);
+    }
+  }
   await env.DB.prepare("UPDATE products SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ?")
     .bind(prodId).run();
   if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
@@ -932,12 +939,17 @@ async function handleUpload(user, request, env) {
   if (kind === 'product') {
     const limMb = Number(tienda.limite_mb || 0);
     const limFotos = Number(tienda.limite_fotos || 0);
-    if (limMb > 0 || limFotos > 0) {
-      const uso = await calcularAlmacenamientoTienda(env, tienda.id, tienda.slug);
-      if (limFotos > 0 && uso.fotos >= limFotos) {
+    if (limFotos > 0) {
+      const fRow = await env.DB.prepare(
+        'SELECT COALESCE(SUM(json_array_length(fotos)), 0) AS n FROM products WHERE client_id = ? AND deleted_at IS NULL'
+      ).bind(tienda.id).first();
+      if (Number(fRow?.n || 0) >= limFotos) {
         return jsonResp({ error: `Alcanzaste el límite de ${limFotos} fotos de tu plan.` }, 403, request, env);
       }
-      if (limMb > 0 && (uso.total_mb + (buffer.byteLength / 1048576)) > limMb) {
+    }
+    if (limMb > 0) {
+      const uso = await obtenerAlmacenamientoCacheado(env, tienda.id, tienda.slug, request);
+      if ((uso.total_mb + (buffer.byteLength / 1048576)) > limMb) {
         return jsonResp({ error: `Alcanzaste el límite de ${limMb} MB de espacio de tu plan.` }, 403, request, env);
       }
     }
@@ -996,6 +1008,14 @@ async function handleUpdateSettings(user, request, env) {
     hist[hist.length - 1].circular = Boolean(logoCircular);
   }
 
+  // Limpiar favicon o splash anterior en R2 si fue reemplazado por Super Admin
+  const clavesEnUso = new Set([logoKey, faviconKey, splashKey, ...hist.map(h => h.key)].filter(Boolean));
+  for (const viejaClave of [tienda.favicon_url, tienda.splash_url]) {
+    if (viejaClave && !clavesEnUso.has(viejaClave) && !/^https?:\/\//i.test(viejaClave)) {
+      try { await env.FOTOS.delete(viejaClave); } catch {}
+    }
+  }
+
   await env.DB.prepare(
     `UPDATE clients SET
       color_hex = ?, whatsapp = ?, logo_url = ?, logo_circular = ?, logo_history = ?,
@@ -1038,14 +1058,14 @@ async function handleRestoreLogo(user, request, env) {
 
 // --- Almacenamiento por tienda (fotos en R2 + datos en D1) ---
 async function calcularAlmacenamientoTienda(env, clientId, slug) {
-  let fotosCount = 0;
   let bytesFotos = 0;
+  let objetosR2 = 0;
   let cursor = undefined;
   const prefix = `${slug}/`;
   do {
     const listado = await env.FOTOS.list({ prefix, cursor, limit: 1000 });
     for (const obj of (listado.objects || [])) {
-      fotosCount++;
+      objetosR2++;
       bytesFotos += Number(obj.size || 0);
     }
     cursor = listado.truncated ? listado.cursor : undefined;
@@ -1053,21 +1073,39 @@ async function calcularAlmacenamientoTienda(env, clientId, slug) {
 
   const prodsRow = await env.DB.prepare(
     `SELECT COUNT(*) AS n,
+            COALESCE(SUM(json_array_length(fotos)), 0) AS fotos_activas,
             COALESCE(SUM(LENGTH(nombre) + LENGTH(codigo) + LENGTH(categorias) + LENGTH(tallas) + LENGTH(colores) + LENGTH(descripcion) + LENGTH(fotos) + 120), 0) AS bytes_db
      FROM products WHERE client_id = ? AND deleted_at IS NULL`
   ).bind(clientId).first();
 
   const totalProductos = Number(prodsRow?.n || 0);
+  const fotosActivas = Number(prodsRow?.fotos_activas || 0);
   const bytesDb = Number(prodsRow?.bytes_db || 0) + 1024;
   const totalBytes = bytesFotos + bytesDb;
   return {
     productos: totalProductos,
-    fotos: fotosCount,
+    fotos: fotosActivas,
+    objetos_r2: objetosR2,
     bytes_fotos: bytesFotos,
     bytes_db: bytesDb,
     total_bytes: totalBytes,
     total_mb: Number((totalBytes / (1024 * 1024)).toFixed(2))
   };
+}
+
+async function obtenerAlmacenamientoCacheado(env, clientId, slug, request) {
+  const clave = new Request(new URL('/__revista_storage_v1__?slug=' + encodeURIComponent(slug), request.url).toString());
+  try {
+    const hit = await caches.default.match(clave);
+    if (hit) return await hit.json();
+  } catch {}
+  const stats = await calcularAlmacenamientoTienda(env, clientId, slug);
+  try {
+    await caches.default.put(clave, new Response(JSON.stringify(stats), {
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=60' }
+    }));
+  } catch {}
+  return stats;
 }
 
 async function handleAdminStorage(user, url, request, env) {
@@ -1275,41 +1313,52 @@ async function handleSuperBackup(url, request, env) {
   });
 }
 
-// --- Cron diario: Limpieza Papelera (7d) + Visitas (90d) + Respaldo quincenal (días 1 y 15, máx. 3 por tienda) ---
+// --- Cron diario: Respaldo quincenal privado + Papelera (7d) + Visitas atómicas + Temporales huérfanos (>24h) ---
 async function ejecutarMantenimientoDiario(env) {
   const dia = fechaNicaraguaISO();
+  const { results: todasTiendas } = await env.DB.prepare('SELECT * FROM clients').all().catch(() => ({ results: [] }));
+  const tiendas = todasTiendas || [];
 
-  // 1. Respaldo quincenal ordenado por tienda (solo días 1 y 15 de cada mes, máx. 3 archivos por tienda)
-  if (dia.endsWith('-01') || dia.endsWith('-15')) {
+  // 1. Respaldo quincenal en bucket PRIVADO env.BACKUPS (solo días 1 y 15 de cada mes, máx. 3 por tienda)
+  if ((dia.endsWith('-01') || dia.endsWith('-15')) && env.BACKUPS) {
     try {
-      const { results: tiendas } = await env.DB.prepare('SELECT * FROM clients').all();
-      for (const t of (tiendas || [])) {
+      for (const t of tiendas) {
         const backup = await generarRespaldoTiendaJSON(env, t);
         const prefix = `_backups/${t.slug}/`;
-        await env.FOTOS.put(`${prefix}${dia}.json`, backup, {
+        await env.BACKUPS.put(`${prefix}${dia}.json`, backup, {
           httpMetadata: { contentType: 'application/json; charset=utf-8' }
         });
-        const listado = await env.FOTOS.list({ prefix });
+        const listado = await env.BACKUPS.list({ prefix });
         const objetos = (listado.objects || []).sort((a, b) => b.key.localeCompare(a.key));
         for (const viejo of objetos.slice(3)) {
-          await env.FOTOS.delete(viejo.key).catch(() => {});
+          await env.BACKUPS.delete(viejo.key).catch(() => {});
         }
       }
     } catch (e) { console.error('Cron backup error:', String(e)); }
   }
 
-  // 2. Eliminar definitivamente productos en Papelera > 7 días y sus fotos en R2
+  // 2. Eliminar definitivamente productos en Papelera > 7 días, sus fotos en R2 y sus trash_photos asociadas
   try {
     const { results: vencidos } = await env.DB.prepare(
       "SELECT id, fotos FROM products WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', '-7 days')"
     ).all();
     for (const p of (vencidos || [])) {
-      for (const key of parseJsonArray(p.fotos)) {
+      const { results: tpAsoc } = await env.DB.prepare(
+        'SELECT id, r2_key FROM trash_photos WHERE product_id = ?'
+      ).bind(p.id).all();
+      const claves = new Set(parseJsonArray(p.fotos));
+      for (const tp of (tpAsoc || [])) {
+        if (tp.r2_key) claves.add(tp.r2_key);
+      }
+      for (const key of claves) {
         if (key && !/^https?:\/\//i.test(key)) {
           await env.FOTOS.delete(key).catch(() => {});
         }
       }
-      await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(p.id).run();
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM trash_photos WHERE product_id = ?').bind(p.id),
+        env.DB.prepare('DELETE FROM products WHERE id = ?').bind(p.id)
+      ]);
     }
   } catch (e) { console.error('Cron products purge error:', String(e)); }
 
@@ -1324,7 +1373,7 @@ async function ejecutarMantenimientoDiario(env) {
     }
   } catch (e) { console.error('Cron trash_photos purge error:', String(e)); }
 
-  // 4. Compactar visitas de días pasados en clients.visitas_acumuladas y purgar filas viejas + sesiones expiradas
+  // 4. Compactar visitas de días pasados de forma ATÓMICA por tienda + purgar sesiones expiradas
   try {
     const hoy = fechaNicaraguaISO();
     const { results: pasadas } = await env.DB.prepare(
@@ -1333,14 +1382,52 @@ async function ejecutarMantenimientoDiario(env) {
     for (const row of (pasadas || [])) {
       const suma = Number(row.suma || 0);
       if (suma > 0) {
-        await env.DB.prepare(
-          'UPDATE clients SET visitas_acumuladas = COALESCE(visitas_acumuladas, 0) + ? WHERE id = ?'
-        ).bind(suma, row.client_id).run();
+        await env.DB.batch([
+          env.DB.prepare(
+            'UPDATE clients SET visitas_acumuladas = COALESCE(visitas_acumuladas, 0) + ? WHERE id = ?'
+          ).bind(suma, row.client_id),
+          env.DB.prepare('DELETE FROM visits WHERE client_id = ? AND dia < ?').bind(row.client_id, hoy)
+        ]);
+      } else {
+        await env.DB.prepare('DELETE FROM visits WHERE client_id = ? AND dia < ?').bind(row.client_id, hoy).run();
       }
     }
-    await env.DB.prepare('DELETE FROM visits WHERE dia < ?').bind(hoy).run();
     await env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
   } catch (e) { console.error('Cron visits/sessions purge error:', String(e)); }
+
+  // 5. Limpiar fotos temporales abandonadas (> 24h) en R2 que no estén referenciadas en D1
+  try {
+    const [prodsRef, tpRef] = await Promise.all([
+      env.DB.prepare('SELECT fotos FROM products').all(),
+      env.DB.prepare('SELECT r2_key FROM trash_photos').all()
+    ]);
+    const referenciadas = new Set();
+    for (const p of (prodsRef.results || [])) {
+      for (const f of parseJsonArray(p.fotos)) {
+        if (f) referenciadas.add(String(f).trim());
+      }
+    }
+    for (const tp of (tpRef.results || [])) {
+      if (tp.r2_key) referenciadas.add(String(tp.r2_key).trim());
+    }
+    const limiteMs = Date.now() - 24 * 60 * 60 * 1000;
+    const patTemp = /^[^/]+\/\d{13}-[a-f0-9]{10}\.jpg$/i;
+
+    for (const t of tiendas) {
+      let cursor = undefined;
+      const prefix = `${t.slug}/`;
+      do {
+        const listado = await env.FOTOS.list({ prefix, cursor, limit: 1000 });
+        for (const obj of (listado.objects || [])) {
+          const uploadedMs = obj.uploaded ? new Date(obj.uploaded).getTime() : 0;
+          if (patTemp.test(obj.key) && uploadedMs > 0 && uploadedMs < limiteMs && !referenciadas.has(obj.key)) {
+            await env.FOTOS.delete(obj.key).catch(() => {});
+          }
+        }
+        cursor = listado.truncated ? listado.cursor : undefined;
+      } while (cursor);
+    }
+  } catch (e) { console.error('Cron orphan temp cleanup error:', String(e)); }
 }
 
 // --- Router principal ---
