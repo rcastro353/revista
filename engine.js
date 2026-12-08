@@ -19,7 +19,7 @@
     const params = new URLSearchParams(location.search);
     const partes = location.pathname.split('/').filter(Boolean);
     return {
-      slug: params.get('cliente') || partes[0] || '',
+      slug: (params.get('cliente') || partes[0] || '').trim().toLowerCase(),
       categoria: params.get('categoria') || '',
       pagina: Math.max(1, Number.parseInt(params.get('pagina'), 10) || 1)
     };
@@ -48,11 +48,27 @@
     return (brillo[0] * .2126 + brillo[1] * .7152 + brillo[2] * .0722) > .45 ? '#111111' : '#ffffff';
   }
 
+  function urlMediaSegura(valor) {
+    const cadena = String(valor || '').trim();
+    if (!cadena) return '';
+    try {
+      const u = new URL(cadena);
+      return (u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'blob:') ? u.href : '';
+    } catch { return ''; }
+  }
+
+  function actualizarThemeColor(hex) {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', hex);
+  }
+
   function aplicarMarca(cliente) {
+    document.documentElement.classList.remove('cargando-tienda');
     if (!cliente) return;
     const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(cliente.color || '') ? cliente.color : '#77b6d4';
     document.documentElement.style.setProperty('--marca', color);
     document.documentElement.style.setProperty('--sobre-marca', colorContraste(color));
+    actualizarThemeColor(color);
     $('tituloMarca').textContent = cliente.nombre || 'REVISTA';
     const lema = $('lema');
     lema.replaceChildren();
@@ -68,7 +84,6 @@
         ? numeroWhatsApp.slice(3, 7) + ' ' + numeroWhatsApp.slice(7)
         : '+' + numeroWhatsApp;
       enlace.setAttribute('aria-label', 'Contactar a ' + (cliente.nombre || 'la tienda') + ' por WhatsApp: ' + telefonoVisible);
-      enlace.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;gap:7px;color:#128c4a;font-weight:650;text-decoration:none;font-size:14px;min-height:34px;';
       const icono = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       icono.setAttribute('viewBox', '0 0 24 24');
       icono.setAttribute('width', '19');
@@ -93,22 +108,31 @@
     document.body.classList.toggle('proteger-fotos', Boolean(cliente.proteger_fotos));
     const logo = $('logo');
     logo.draggable = false;
-    if (cliente.logo) {
-      logo.src = cliente.logo;
+    logo.alt = 'Logo de ' + (cliente.nombre || 'la tienda');
+    const logoUrl = urlMediaSegura(cliente.logo);
+    if (logoUrl) {
+      logo.src = logoUrl;
       logo.classList.toggle('logo-libre', cliente.logo_circular === false);
       logo.classList.remove('oculto');
       logo.onerror = () => logo.classList.add('oculto');
     } else logo.classList.add('oculto');
-    if (cliente.favicon) {
+    const favUrl = urlMediaSegura(cliente.favicon);
+    if (favUrl) {
       let favicon = document.querySelector('link[rel="icon"]');
       if (!favicon) { favicon = document.createElement('link'); favicon.rel = 'icon'; document.head.append(favicon); }
-      favicon.href = cliente.favicon;
+      favicon.href = favUrl;
+    }
+    const appleIconUrl = favUrl || (logoUrl.startsWith('http') ? logoUrl : '');
+    if (appleIconUrl) {
+      let apple = document.querySelector('link[rel="apple-touch-icon"]');
+      if (!apple) { apple = document.createElement('link'); apple.rel = 'apple-touch-icon'; document.head.append(apple); }
+      apple.href = appleIconUrl;
     }
   }
 
   function dinero(importe) {
     const t = String(importe ?? '').trim();
-    if (!t) return 'Consultar precio';
+    if (!precioExiste(t)) return 'Consultar precio';
     return /^C\$/i.test(t) ? t : 'C$ ' + t.replace(/^\$\s*/, '');
   }
 
@@ -226,6 +250,7 @@
     return {
       cliente: { nombre: base.nombre || base.slug, slug: base.slug, ...base.conf },
       categorias: [PROMOCIONES, ...base.categorias],
+      sinProductos: base.productos.length === 0,
       categoria, pagina, paginas, total: filtrados.length, productos
     };
   }
@@ -244,12 +269,14 @@
           try { cuerpo = await resp.json(); } catch {}
           if (resp.status === 503 && cuerpo?.mantenimiento) {
             const error = new Error('En mantenimiento');
+            error.status = 503;
             error.noReintentar = true;
             error.mantenimiento = true;
             error.cliente = cuerpo.cliente || null;
             throw error;
           }
           const error = new Error('Servidor HTTP ' + resp.status);
+          error.status = resp.status;
           error.noReintentar = resp.status >= 400 && resp.status < 500;
           throw error;
         }
@@ -302,7 +329,7 @@
       datosLocales.set(slug, base);
       return base;
     } catch (error) {
-      if (error.mantenimiento) throw error;
+      if (error.mantenimiento || error.status === 404) throw error;
       const respaldo = existente || recuperarRespaldo(slug);
       if (respaldo) {
         respaldo.aviso = 'Mostrando la última versión guardada por un problema temporal de conexión.';
@@ -324,7 +351,7 @@
     const barra = nodo('div', 'categorias');
     barra.setAttribute('aria-label', 'Categorías');
     for (const categoria of datos.categorias) {
-      const b = nodo('button', '', categoria === 'Promociones' ? '🔥 Promociones' : categoria);
+      const b = nodo('button', '', esPestanaPromociones(categoria) ? PROMOCIONES : categoria);
       b.type = 'button';
       b.setAttribute('aria-current', String(categoria === datos.categoria));
       b.addEventListener('click', () => navegar({ categoria, pagina: 1 }));
@@ -362,19 +389,28 @@
       imagen.decoding = 'async';
       imagen.loading = indice === 0 ? 'eager' : 'lazy';
       if (indice === 0) imagen.setAttribute('fetchpriority', 'high');
-      const quitarCarga = () => imagen.classList.remove('foto-cargando');
-      imagen.addEventListener('load', quitarCarga);
-      if (imagen.complete) quitarCarga();
 
       if (fotos.length === 1) {
+        const quitarCarga = () => imagen.classList.remove('foto-cargando');
+        imagen.addEventListener('load', quitarCarga);
+        if (imagen.complete) quitarCarga();
         imagen.onerror = () => imagen.replaceWith(nodo('div', 'sin-foto', 'Fotografía no disponible'));
         articulo.append(imagen);
       } else {
         const galeria = nodo('div', 'galeria-foto');
+        const quitarCarga = () => {
+          imagen.classList.remove('foto-cargando');
+          galeria.classList.remove('foto-cambiando');
+        };
+        imagen.addEventListener('load', quitarCarga);
+        if (imagen.complete) quitarCarga();
+
         let actual = 0;
         imagen.alt = `${producto.nombre}, foto 1 de ${fotos.length}`;
         const izquierda = nodo('button', 'flecha-foto flecha-izquierda', '‹');
         const derecha = nodo('button', 'flecha-foto flecha-derecha', '›');
+        const indicador = nodo('span', 'contador-foto', `1 / ${fotos.length}`);
+        indicador.setAttribute('aria-hidden', 'true');
         izquierda.type = derecha.type = 'button';
         izquierda.setAttribute('aria-label', 'Ver fotografía anterior');
         derecha.setAttribute('aria-label', 'Ver fotografía siguiente');
@@ -390,8 +426,11 @@
           if (n < 0 || n >= fotos.length || n === actual) return;
           actual = n;
           galeria.classList.remove('foto-fallida');
+          galeria.classList.add('foto-cambiando');
           imagen.src = fotos[actual];
+          if (imagen.complete) galeria.classList.remove('foto-cambiando');
           imagen.alt = `${producto.nombre}, foto ${actual + 1} de ${fotos.length}`;
+          indicador.textContent = `${actual + 1} / ${fotos.length}`;
           izquierda.classList.toggle('oculto', actual === 0);
           derecha.classList.toggle('oculto', actual === fotos.length - 1);
           if (fotos[actual + 1]) {
@@ -417,26 +456,46 @@
           mostrarFoto(actual + (dx < 0 ? 1 : -1));
         }, { passive: true });
         galeria.addEventListener('touchcancel', () => { inicio = null; }, { passive: true });
-        galeria.append(imagen, izquierda, derecha);
+        galeria.append(imagen, izquierda, derecha, indicador);
         articulo.append(galeria);
       }
     } else articulo.append(nodo('div', 'sin-foto', 'Fotografía no disponible'));
-    if (producto.precioDescuento) {
-      articulo.append(nodo('p', 'precio-anterior', dinero(producto.precio)));
+    if (producto.precioDescuento && precioExiste(producto.precioDescuento)) {
+      if (precioExiste(producto.precio)) {
+        articulo.append(nodo('p', 'precio-anterior', dinero(producto.precio)));
+      }
       articulo.append(nodo('p', 'precio precio-oferta', dinero(producto.precioDescuento)));
     } else articulo.append(nodo('p', 'precio', dinero(producto.precio)));
     return articulo;
   }
 
   function renderCatalogo(datos) {
+    if (observadorFotos) observadorFotos.disconnect();
     aplicarMarca(datos.cliente);
     estado.categoria = datos.categoria;
     estado.pagina = datos.pagina;
+    if (datos.sinProductos) {
+      const card = nodo('div', 'mantenimiento');
+      card.append(nodo('div', 'mantenimiento-icono', '🛍️'));
+      card.append(nodo('h1', '', '¡Hola! Estamos preparando nuestro catálogo'));
+      card.append(nodo('p', '', 'Muy pronto verás nuestros productos aquí.'));
+      principal.replaceChildren(card);
+      nav.classList.add('oculto');
+      return;
+    }
+    const barraCats = categorias(datos);
     const encabezado = nodo('div', 'intro contenido');
     encabezado.append(nodo('h1', '', datos.categoria || 'Catálogo'));
-    encabezado.append(nodo('p', '', `${datos.total} productos · Página ${datos.pagina} de ${datos.paginas}`));
-    principal.replaceChildren(categorias(datos), encabezado);
-    if (!datos.productos.length) principal.append(nodo('p', 'estado', datos.categoria === 'Promociones' ? 'Por ahora no hay productos en promoción.' : 'No hay productos en esta categoría.'));
+    const txtTotal = `${datos.total} ${datos.total === 1 ? 'producto' : 'productos'}`;
+    encabezado.append(nodo('p', '', `${txtTotal} · Página ${datos.pagina} de ${datos.paginas}`));
+    principal.replaceChildren(barraCats, encabezado);
+    const btnActivo = barraCats.querySelector('button[aria-current="true"]');
+    if (btnActivo) requestAnimationFrame(() => btnActivo.scrollIntoView({ inline: 'center', block: 'nearest' }));
+    if (!datos.productos.length) {
+      principal.append(nodo('p', 'estado', esPestanaPromociones(datos.categoria)
+        ? 'Por ahora no hay productos en promoción.'
+        : 'No hay productos en esta categoría.'));
+    }
     datos.productos.forEach((p, i) => principal.append(dibujarProducto(p, i)));
     // La barra solo se muestra si existen al menos dos páginas (51+ productos).
     // En los extremos, ocultamos el botón que no tiene destino.
@@ -458,7 +517,10 @@
     nombre: '',
     whatsapp: '',
     color: '#77b6d4',
+    colorS: 52,
+    colorPanelAbierto: false,
     logoUrl: '',
+    logoCircular: true,
     categoriaActiva: '',
     productos: [
       { nombre: '', precio: '', fotos: ['', ''] },
@@ -469,14 +531,52 @@
 
   function limpiarBarraDemo() {
     document.getElementById('demoBarraPreview')?.remove();
-    document.body.classList.remove('modo-demo-builder');
+    document.body.classList.remove('modo-demo-builder', 'modo-demo-preview');
+  }
+
+  // Reduce fotos pesadas del celular en memoria para que la demo corra ligera en iOS/Android
+  async function reducirImagenDemo(file, maxLado = 1280, conservarTransparencia = false) {
+    const tmpUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Imagen no válida'));
+        el.src = tmpUrl;
+      });
+      let { naturalWidth: w, naturalHeight: h } = img;
+      if (w > maxLado || h > maxLado) {
+        if (w >= h) { h = Math.round((h * maxLado) / w); w = maxLado; }
+        else { w = Math.round((w * maxLado) / h); h = maxLado; }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!conservarTransparencia) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.drawImage(img, 0, 0, w, h);
+      const mime = conservarTransparencia ? 'image/png' : 'image/jpeg';
+      const blob = await new Promise(res => canvas.toBlob(res, mime, conservarTransparencia ? undefined : 0.85));
+      if (!blob) return URL.createObjectURL(file);
+      return URL.createObjectURL(blob);
+    } catch {
+      return URL.createObjectURL(file);
+    } finally {
+      URL.revokeObjectURL(tmpUrl);
+    }
   }
 
   function renderDemoBuilder() {
+    document.documentElement.classList.remove('cargando-tienda');
     limpiarBarraDemo();
     document.body.classList.add('modo-demo-builder');
+    document.body.classList.remove('proteger-fotos');
     document.documentElement.style.setProperty('--marca', demoState.color);
     document.documentElement.style.setProperty('--sobre-marca', colorContraste(demoState.color));
+    actualizarThemeColor('#ffffff');
     document.title = 'REVISTA · Probá tu catálogo digital';
     nav.classList.add('oculto');
 
@@ -514,7 +614,9 @@
     cWpp.append(inpWpp);
 
     const hexToHsl = (hexStr) => {
-      const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hexStr || '');
+      const limpio = String(hexStr || '').replace(/^#/, '');
+      const full = limpio.length === 3 ? limpio.split('').map(c => c + c).join('') : limpio;
+      const m = /^([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(full);
       if (!m) return { h: 200, s: 52, l: 65 };
       const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
       const max = Math.max(r, g, b), min = Math.min(r, g, b);
@@ -539,19 +641,7 @@
     const cColor = nodo('div', 'demo-campo');
     cColor.append(nodo('span', '', 'Color de tu marca'));
     const filaColores = nodo('div', 'demo-colores');
-    for (const hex of DEMO_COLORES) {
-      const sw = nodo('button', 'demo-swatch' + (demoState.color.toLowerCase() === hex ? ' activo' : ''));
-      sw.type = 'button';
-      sw.style.background = hex;
-      sw.setAttribute('aria-label', 'Color ' + hex);
-      sw.addEventListener('click', () => {
-        demoState.color = hex;
-        document.documentElement.style.setProperty('--marca', hex);
-        renderDemoBuilder();
-      });
-      filaColores.append(sw);
-    }
-    cColor.append(filaColores);
+    const swatchBtns = [];
 
     const colorBar = nodo('div', 'demo-color-bar');
     const prevColorBtn = nodo('button', 'demo-color-preview');
@@ -570,9 +660,9 @@
     btnTogglePanel.type = 'button';
 
     colorBar.append(prevColorBtn, inpHex, btnTogglePanel);
-    cColor.append(colorBar);
 
     const hslActual = hexToHsl(demoState.color);
+    demoState.colorS = hslActual.s;
     const panelColor = nodo('div', 'demo-color-panel' + (demoState.colorPanelAbierto ? '' : ' oculto'));
 
     const rowHue = nodo('label', 'demo-slider-row');
@@ -590,34 +680,71 @@
     const inpLight = document.createElement('input');
     inpLight.type = 'range';
     inpLight.className = 'demo-light-range';
-    inpLight.min = '18';
-    inpLight.max = '82';
-    inpLight.value = String(Math.max(18, Math.min(82, hslActual.l)));
+    inpLight.min = '12';
+    inpLight.max = '88';
+    inpLight.value = String(Math.max(12, Math.min(88, hslActual.l)));
     rowLight.append(inpLight);
 
-    const aplicarColorDemo = (nuevoHex, actualizarHexInput = true) => {
-      demoState.color = nuevoHex;
-      document.documentElement.style.setProperty('--marca', nuevoHex);
-      document.documentElement.style.setProperty('--sobre-marca', colorContraste(nuevoHex));
-      prevColorBtn.style.background = nuevoHex;
-      if (actualizarHexInput) inpHex.value = nuevoHex.toUpperCase();
+    const actualizarTrackBrillo = (h, s) => {
+      inpLight.style.setProperty('--demo-hue-color', `hsl(${h}, ${s}%, 50%)`);
     };
-    const desdeSliders = () => {
+    actualizarTrackBrillo(hslActual.h, hslActual.s);
+
+    const aplicarColorDemo = (nuevoHex, actualizarHexInput = true, sincronizarSliders = false) => {
+      const normalHex = nuevoHex.toLowerCase();
+      demoState.color = normalHex;
+      document.documentElement.style.setProperty('--marca', normalHex);
+      document.documentElement.style.setProperty('--sobre-marca', colorContraste(normalHex));
+      prevColorBtn.style.background = normalHex;
+      if (actualizarHexInput) inpHex.value = normalHex.toUpperCase();
+      for (const { btn, hex } of swatchBtns) {
+        btn.classList.toggle('activo', hex === normalHex);
+      }
+      if (sincronizarSliders) {
+        const h2 = hexToHsl(normalHex);
+        demoState.colorS = h2.s;
+        inpHue.value = String(h2.h);
+        inpLight.value = String(Math.max(12, Math.min(88, h2.l)));
+        actualizarTrackBrillo(h2.h, h2.s);
+      }
+    };
+
+    for (const hex of DEMO_COLORES) {
+      const sw = nodo('button', 'demo-swatch' + (demoState.color.toLowerCase() === hex ? ' activo' : ''));
+      sw.type = 'button';
+      sw.style.background = hex;
+      sw.setAttribute('aria-label', 'Color ' + hex);
+      sw.addEventListener('click', () => aplicarColorDemo(hex, true, true));
+      swatchBtns.push({ btn: sw, hex });
+      filaColores.append(sw);
+    }
+    cColor.append(filaColores, colorBar);
+
+    inpHue.addEventListener('input', () => {
       const h = Number(inpHue.value) || 0;
       const l = Number(inpLight.value) || 50;
-      aplicarColorDemo(hslToHex(h, 68, l), true);
-    };
-    inpHue.addEventListener('input', desdeSliders);
-    inpLight.addEventListener('input', desdeSliders);
+      if (demoState.colorS < 20) demoState.colorS = 68;
+      actualizarTrackBrillo(h, demoState.colorS);
+      aplicarColorDemo(hslToHex(h, demoState.colorS, l), true, false);
+    });
+    inpLight.addEventListener('input', () => {
+      const h = Number(inpHue.value) || 0;
+      const l = Number(inpLight.value) || 50;
+      actualizarTrackBrillo(h, demoState.colorS);
+      aplicarColorDemo(hslToHex(h, demoState.colorS, l), true, false);
+    });
     inpHex.addEventListener('input', e => {
       let v = e.target.value.trim();
       if (v && !v.startsWith('#')) v = '#' + v;
       if (/^#[a-f\d]{6}$/i.test(v)) {
-        aplicarColorDemo(v.toLowerCase(), false);
-        const h2 = hexToHsl(v);
-        inpHue.value = String(h2.h);
-        inpLight.value = String(Math.max(18, Math.min(82, h2.l)));
+        aplicarColorDemo(v, false, true);
+      } else if (/^#[a-f\d]{3}$/i.test(v)) {
+        const full = '#' + v.slice(1).split('').map(c => c + c).join('');
+        aplicarColorDemo(full, false, true);
       }
+    });
+    inpHex.addEventListener('blur', () => {
+      inpHex.value = demoState.color.toUpperCase();
     });
     const togglePanelColor = () => {
       demoState.colorPanelAbierto = !demoState.colorPanelAbierto;
@@ -630,32 +757,62 @@
     panelColor.append(rowHue, rowLight);
     cColor.append(panelColor);
 
+    // Logo (con soporte circular / libre y quitar sin recargar el formulario)
     const cLogo = nodo('div', 'demo-campo');
     cLogo.append(nodo('span', '', 'Logo (opcional)'));
     const logoRow = nodo('div', 'demo-logo-row');
-    if (demoState.logoUrl) {
-      const imgLogo = nodo('img', 'demo-logo-prev');
-      imgLogo.src = demoState.logoUrl;
-      imgLogo.alt = 'Logo';
-      logoRow.append(imgLogo);
-    }
-    const btnLogo = nodo('button', 'demo-btn-secundario', demoState.logoUrl ? 'Cambiar logo' : '+ Subir logo');
-    btnLogo.type = 'button';
-    btnLogo.style.width = 'auto';
-    btnLogo.style.padding = '0 16px';
-    const inpLogoFile = document.createElement('input');
-    inpLogoFile.type = 'file';
-    inpLogoFile.accept = 'image/*';
-    inpLogoFile.className = 'oculto';
-    inpLogoFile.addEventListener('change', e => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      if (demoState.logoUrl) URL.revokeObjectURL(demoState.logoUrl);
-      demoState.logoUrl = URL.createObjectURL(file);
-      renderDemoBuilder();
-    });
-    btnLogo.addEventListener('click', () => inpLogoFile.click());
-    logoRow.append(btnLogo, inpLogoFile);
+    const renderLogoArea = () => {
+      logoRow.replaceChildren();
+      if (demoState.logoUrl) {
+        const imgLogo = nodo('img', 'demo-logo-prev' + (demoState.logoCircular ? '' : ' logo-libre'));
+        imgLogo.src = demoState.logoUrl;
+        imgLogo.alt = 'Logo de prueba';
+        imgLogo.onerror = () => imgLogo.classList.add('oculto');
+        logoRow.append(imgLogo);
+      }
+      const acciones = nodo('div', 'demo-logo-acciones');
+      const btnLogo = nodo('button', 'demo-btn-secundario', demoState.logoUrl ? 'Cambiar logo' : '+ Subir logo');
+      btnLogo.type = 'button';
+      btnLogo.style.width = 'auto';
+      btnLogo.style.padding = '0 14px';
+      const inpLogoFile = document.createElement('input');
+      inpLogoFile.type = 'file';
+      inpLogoFile.accept = 'image/*';
+      inpLogoFile.className = 'oculto';
+      inpLogoFile.addEventListener('change', async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        btnLogo.disabled = true;
+        btnLogo.textContent = 'Cargando…';
+        const nuevaUrl = await reducirImagenDemo(file, 600, true);
+        if (demoState.logoUrl) URL.revokeObjectURL(demoState.logoUrl);
+        demoState.logoUrl = nuevaUrl;
+        renderLogoArea();
+      });
+      btnLogo.addEventListener('click', () => inpLogoFile.click());
+      acciones.append(btnLogo, inpLogoFile);
+
+      if (demoState.logoUrl) {
+        const btnForma = nodo('button', 'demo-btn-chico' + (demoState.logoCircular ? '' : ' activo'),
+          demoState.logoCircular ? 'No es circular' : 'Hacer circular');
+        btnForma.type = 'button';
+        btnForma.addEventListener('click', () => {
+          demoState.logoCircular = !demoState.logoCircular;
+          renderLogoArea();
+        });
+        const btnQuitar = nodo('button', 'demo-btn-quitar', 'Quitar');
+        btnQuitar.type = 'button';
+        btnQuitar.addEventListener('click', () => {
+          URL.revokeObjectURL(demoState.logoUrl);
+          demoState.logoUrl = '';
+          demoState.logoCircular = true;
+          renderLogoArea();
+        });
+        acciones.append(btnForma, btnQuitar);
+      }
+      logoRow.append(acciones);
+    };
+    renderLogoArea();
     cLogo.append(logoRow);
 
     cardTienda.append(cNombre, cWpp, cColor, cLogo);
@@ -679,56 +836,76 @@
       item.append(head);
 
       const gridFotos = nodo('div', 'demo-fotos-grid');
-      for (let j = 0; j < 2; j++) {
-        const slotWrap = nodo('div', 'demo-foto-wrap');
-        const urlFoto = p.fotos[j];
-        const btnFoto = nodo('button', 'demo-foto-slot' + (urlFoto ? ' con-foto' : ''));
-        btnFoto.type = 'button';
-        btnFoto.setAttribute('aria-label', `Foto ${j + 1} de Producto ${idx + 1}`);
-        if (urlFoto) {
-          const im = document.createElement('img');
-          im.src = urlFoto;
-          im.alt = `Foto ${j + 1}`;
-          btnFoto.append(im);
-        } else {
-          btnFoto.innerHTML = `${SVG_PLUS}<span>Foto ${j + 1} *</span>`;
-        }
-        const inpFoto = document.createElement('input');
-        inpFoto.type = 'file';
-        inpFoto.accept = 'image/*';
-        if (j === 0) inpFoto.multiple = true;
-        inpFoto.className = 'oculto';
-        inpFoto.addEventListener('change', e => {
-          const files = Array.from(e.target.files || []);
-          if (!files.length) return;
-          if (j === 0 && files.length > 1) {
-            files.slice(0, 2).forEach((file, k) => {
-              if (p.fotos[k]) URL.revokeObjectURL(p.fotos[k]);
-              p.fotos[k] = URL.createObjectURL(file);
-            });
-          } else {
-            if (p.fotos[j]) URL.revokeObjectURL(p.fotos[j]);
-            p.fotos[j] = URL.createObjectURL(files[0]);
-          }
-          renderDemoBuilder();
-        });
-        btnFoto.addEventListener('click', () => inpFoto.click());
-        slotWrap.append(btnFoto, inpFoto);
+      const avisoFoto = nodo('p', 'demo-aviso-suave oculto', '');
 
-        if (urlFoto) {
-          const btnDel = nodo('button', 'demo-foto-del', '×');
-          btnDel.type = 'button';
-          btnDel.setAttribute('aria-label', 'Quitar foto');
-          btnDel.addEventListener('click', e => {
-            e.stopPropagation();
-            URL.revokeObjectURL(p.fotos[j]);
-            p.fotos[j] = '';
-            renderDemoBuilder();
+      const renderFotosProd = () => {
+        gridFotos.replaceChildren();
+        for (let j = 0; j < 2; j++) {
+          const slotWrap = nodo('div', 'demo-foto-wrap');
+          const urlFoto = p.fotos[j];
+          const btnFoto = nodo('button', 'demo-foto-slot' + (urlFoto ? ' con-foto' : ''));
+          btnFoto.type = 'button';
+          btnFoto.setAttribute('aria-label', `Foto ${j + 1} de Producto ${idx + 1}`);
+          if (urlFoto) {
+            const im = document.createElement('img');
+            im.src = urlFoto;
+            im.alt = `Foto ${j + 1}`;
+            im.onerror = () => {
+              URL.revokeObjectURL(p.fotos[j]);
+              p.fotos[j] = '';
+              renderFotosProd();
+            };
+            btnFoto.append(im);
+          } else {
+            btnFoto.innerHTML = `${SVG_PLUS}<span>Foto ${j + 1} *</span>`;
+          }
+          const inpFoto = document.createElement('input');
+          inpFoto.type = 'file';
+          inpFoto.accept = 'image/*';
+          if (j === 0) inpFoto.multiple = true;
+          inpFoto.className = 'oculto';
+          inpFoto.addEventListener('change', async e => {
+            const files = Array.from(e.target.files || []);
+            if (!files.length) return;
+            avisoFoto.classList.add('oculto');
+            btnFoto.disabled = true;
+            if (j === 0 && files.length > 1) {
+              if (files.length > 2) {
+                avisoFoto.textContent = 'Se tomaron las primeras 2 fotos.';
+                avisoFoto.classList.remove('oculto');
+              }
+              const sel = files.slice(0, 2);
+              const urls = await Promise.all(sel.map(f => reducirImagenDemo(f, 1280, false)));
+              urls.forEach((u, k) => {
+                if (p.fotos[k]) URL.revokeObjectURL(p.fotos[k]);
+                p.fotos[k] = u;
+              });
+            } else {
+              const nuevaUrl = await reducirImagenDemo(files[0], 1280, false);
+              if (p.fotos[j]) URL.revokeObjectURL(p.fotos[j]);
+              p.fotos[j] = nuevaUrl;
+            }
+            renderFotosProd();
           });
-          slotWrap.append(btnDel);
+          btnFoto.addEventListener('click', () => inpFoto.click());
+          slotWrap.append(btnFoto, inpFoto);
+
+          if (urlFoto) {
+            const btnDel = nodo('button', 'demo-foto-del', '×');
+            btnDel.type = 'button';
+            btnDel.setAttribute('aria-label', 'Quitar foto');
+            btnDel.addEventListener('click', e => {
+              e.stopPropagation();
+              URL.revokeObjectURL(p.fotos[j]);
+              p.fotos[j] = '';
+              renderFotosProd();
+            });
+            slotWrap.append(btnDel);
+          }
+          gridFotos.append(slotWrap);
         }
-        gridFotos.append(slotWrap);
-      }
+      };
+      renderFotosProd();
 
       const filaNP = nodo('div', 'demo-prod-fila-np');
       const inNom = document.createElement('input');
@@ -740,12 +917,14 @@
       const inPre = document.createElement('input');
       inPre.type = 'number';
       inPre.inputMode = 'decimal';
+      inPre.min = '0';
+      inPre.step = 'any';
       inPre.placeholder = 'Precio (C$)';
       inPre.value = p.precio;
       inPre.addEventListener('input', e => { p.precio = e.target.value; });
 
       filaNP.append(inNom, inPre);
-      item.append(gridFotos, filaNP);
+      item.append(gridFotos, filaNP, avisoFoto);
       cardProds.append(item);
     });
     wrap.append(cardProds);
@@ -774,7 +953,10 @@
         }
       }
       demoState.modo = 'preview';
-      demoState.categoriaActiva = '';
+      demoState.categoriaActiva = 'Catálogo';
+      if (location.hash !== '#vista-previa') {
+        history.pushState({ demoPreview: true }, '', '/#vista-previa');
+      }
       window.scrollTo({ top: 0, behavior: 'instant' });
       renderDemoPreview();
     });
@@ -813,6 +995,7 @@
       categorias: listaCats,
       conf: {
         logo: demoState.logoUrl || '',
+        logo_circular: demoState.logoCircular,
         favicon: '',
         color: formatoColor(demoState.color),
         whatsapp: numeroWhatsApp(demoState.whatsapp)
@@ -820,7 +1003,7 @@
       aviso: ''
     };
 
-    const datos = datosPagina(baseDemo, 'Catálogo', 1);
+    const datos = datosPagina(baseDemo, demoState.categoriaActiva || 'Catálogo', 1);
     renderCatalogo(datos);
 
     // Interceptar botones de categoría dentro de la demo para navegar localmente sin tocar la URL
@@ -829,18 +1012,25 @@
       const clon = btn.cloneNode(true);
       clon.addEventListener('click', () => {
         demoState.categoriaActiva = cat;
+        window.scrollTo({ top: 0, behavior: 'instant' });
         renderDemoPreview();
       });
       btn.replaceWith(clon);
     });
 
     limpiarBarraDemo();
+    document.body.classList.add('modo-demo-preview');
     const barra = nodo('div', 'demo-barra-preview');
     barra.id = 'demoBarraPreview';
     const btnVolver = nodo('button', '', '← Editar demo');
     btnVolver.type = 'button';
     btnVolver.addEventListener('click', () => {
+      if (history.state?.demoPreview) {
+        history.back();
+        return;
+      }
       demoState.modo = 'editor';
+      if (location.hash === '#vista-previa') history.replaceState(null, '', '/');
       window.scrollTo({ top: 0, behavior: 'instant' });
       renderDemoBuilder();
     });
@@ -857,7 +1047,13 @@
     const actual = ++peticion;
     limpiarBarraDemo();
     if (!estado.slug) {
-      renderDemoBuilder();
+      if (location.hash === '#vista-previa' && demoState.modo === 'preview') {
+        renderDemoPreview();
+      } else {
+        demoState.modo = 'editor';
+        if (location.hash === '#vista-previa') history.replaceState(null, '', '/');
+        renderDemoBuilder();
+      }
       return;
     }
     principal.replaceChildren(nodo('p', 'estado', 'Cargando catálogo…'));
@@ -869,12 +1065,28 @@
       mostrarAviso(base.aviso);
     } catch (error) {
       if (actual !== peticion) return;
+      document.documentElement.classList.remove('cargando-tienda');
       if (error.mantenimiento) {
         if (error.cliente) aplicarMarca(error.cliente);
         const card = nodo('div', 'mantenimiento');
         card.append(nodo('div', 'mantenimiento-icono', '🚜'));
         card.append(nodo('h1', '', '¡Hola! Estamos en mantenimiento'));
         card.append(nodo('p', '', 'Volveremos pronto.'));
+        principal.replaceChildren(card);
+        return;
+      }
+      if (error.status === 404) {
+        document.title = 'Tienda no encontrada · REVISTA';
+        $('tituloMarca').textContent = 'REVISTA';
+        $('lema').textContent = 'Catálogos digitales';
+        $('logo').classList.add('oculto');
+        const card = nodo('div', 'mantenimiento');
+        card.append(nodo('div', 'mantenimiento-icono', '🔎'));
+        card.append(nodo('h1', '', 'No encontramos esta tienda'));
+        card.append(nodo('p', '', 'Verificá que el enlace esté bien escrito o probá crear tu propio catálogo en REVISTA.'));
+        const link = nodo('a', 'mantenimiento-link', 'Ir a REVISTA');
+        link.href = '/';
+        card.append(link);
         principal.replaceChildren(card);
         return;
       }
@@ -900,7 +1112,22 @@
 
   $('anterior').addEventListener('click', () => { if (estado.pagina > 1) navegar({ pagina: estado.pagina - 1 }); });
   $('siguiente').addEventListener('click', () => navegar({ pagina: estado.pagina + 1 }));
-  window.addEventListener('popstate', () => { Object.assign(estado, ubicacion()); cargar(); });
+  window.addEventListener('popstate', () => {
+    Object.assign(estado, ubicacion());
+    if (!estado.slug) {
+      if (location.hash === '#vista-previa' && demoState.productos.every(p => p.nombre.trim() && p.fotos.filter(Boolean).length >= 2)) {
+        demoState.modo = 'preview';
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        renderDemoPreview();
+      } else {
+        demoState.modo = 'editor';
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        renderDemoBuilder();
+      }
+      return;
+    }
+    cargar();
+  });
   Object.assign(estado, ubicacion());
   cargar();
 })();

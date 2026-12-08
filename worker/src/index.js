@@ -326,13 +326,14 @@ async function handleListaClientes(request, env) {
 
 async function handleBrand(slug, request, env) {
   const c = await env.DB.prepare(
-    'SELECT slug, nombre, color_hex, logo_url, logo_circular, favicon_url, splash_url FROM clients WHERE lower(slug) = ? LIMIT 1'
+    'SELECT slug, nombre, activo, color_hex, logo_url, logo_circular, favicon_url, splash_url FROM clients WHERE lower(slug) = ? LIMIT 1'
   ).bind(slug).first();
   if (!c) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
   const r2 = env.R2_PUBLIC_URL || '';
   return jsonResp({
     slug: c.slug,
     nombre: c.nombre,
+    activo: Boolean(c.activo),
     color: c.color_hex || '#77b6d4',
     logo: resolverFoto(c.logo_url, r2),
     logo_circular: c.logo_circular !== 0,
