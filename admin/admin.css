@@ -213,12 +213,12 @@ button { cursor: pointer; }
   display: grid;
   place-items: center;
 }
-.btn-icono-limpio.activo { background: color-mix(in srgb, var(--marca) 16%, #fff); color: var(--marca); }
+.btn-icono-limpio.activo { background: color-mix(in srgb, var(--marca) 22%, #fff); color: var(--texto); }
 
 /* Barra de selección múltiple */
 .barra-seleccion {
   position: sticky;
-  top: 57px;
+  top: calc(56px + env(safe-area-inset-top, 0px));
   z-index: 19;
   display: flex;
   align-items: center;
@@ -372,30 +372,7 @@ button { cursor: pointer; }
 .barra-busqueda input { flex: 1; min-height: 42px; border: 0; background: transparent; padding: 6px 10px; outline: none; font-size: 16px; }
 .btn-limpiar { width: 24px; height: 24px; border-radius: 50%; border: 0; background: #e5e7eb; display: grid; place-items: center; }
 
-.chips-categorias {
-  display: flex;
-  gap: 7px;
-  overflow-x: auto;
-  padding: 10px 12px;
-  background: #fff;
-  border-bottom: 1px solid var(--borde);
-  scrollbar-width: none;
-}
-.chips-categorias::-webkit-scrollbar { display: none; }
-.chip {
-  flex: 0 0 auto;
-  min-height: 34px;
-  padding: 0 13px;
-  border-radius: 999px;
-  border: 1px solid var(--borde);
-  background: #fff;
-  font-size: 13px;
-  font-weight: 650;
-  color: #344054;
-}
-.chip.activo { background: var(--marca); color: var(--sobre-marca); border-color: var(--marca); }
-
-/* Lista agrupada estilo AppSheet limpio */
+/* Lista agrupada limpia */
 .lista-productos { background: #fff; }
 .grupo-header {
   padding: 10px 14px;
@@ -504,36 +481,6 @@ button { cursor: pointer; }
   box-shadow: 0 8px 22px rgba(16, 24, 40, 0.24);
 }
 .fab:active { transform: scale(0.94); }
-
-/* Barra inferior */
-.tabbar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 20;
-  display: flex;
-  justify-content: space-around;
-  padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px));
-  background: var(--marca);
-  color: var(--sobre-marca);
-}
-.tabbar-btn {
-  flex: 1;
-  max-width: 180px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 5px 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  opacity: 0.72;
-  font-size: 11px;
-  font-weight: 700;
-}
-.tabbar-btn.activo { opacity: 1; }
 
 /* Secciones Papelera, Config y Super Admin */
 .seccion-pad { padding: 14px; }
@@ -761,15 +708,6 @@ button { cursor: pointer; }
 .nueva-cat-row { display: flex; gap: 8px; margin-top: 4px; }
 .nueva-cat-row input { min-height: 38px; padding: 7px 11px; font-size: 14px; }
 
-.bloque-promo {
-  background: var(--fondo);
-  border: 1px solid var(--borde);
-  border-radius: 14px;
-  padding: 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
 .switch-fila { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
 .switch-input { position: absolute; opacity: 0; pointer-events: none; }
 .switch-visual {
@@ -979,7 +917,7 @@ button { cursor: pointer; }
 .btn-restablecer-logo:active { background: #f3f5f8; }
 
 /* Modal recorte circular de logo */
-.modal-sheet-chico { max-width: 420px; }
+.modal-sheet-chico { max-width: 420px; height: auto; max-height: 92dvh; }
 .crop-body { align-items: center; text-align: center; gap: 14px; }
 .crop-ayuda { margin: 0; font-size: 13px; }
 .crop-stage-wrap {
@@ -1008,33 +946,23 @@ button { cursor: pointer; }
   color: #475467;
 }
 .crop-zoom-row input[type="range"] { flex: 1; accent-color: var(--marca); }
-.btn-link-suave {
-  border: 0;
-  background: transparent;
-  color: #667085;
-  font-size: 13px;
-  font-weight: 700;
-  text-decoration: underline;
-  padding: 6px 8px;
-  cursor: pointer;
-}
 
 .grid-limites-super {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
-.campo-mini {
+.campo-limite {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.campo-mini > span {
+.campo-limite > span {
   font-size: 11.5px;
   font-weight: 700;
   color: #475467;
 }
-.campo-mini input {
+.campo-limite input {
   width: 100%;
   min-height: 40px;
   padding: 8px 10px;

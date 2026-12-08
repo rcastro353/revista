@@ -12,8 +12,8 @@
   <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
   <link id="faviconLink" rel="icon" type="image/png" href="/admin/icon-192.png">
   <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon-512.png">
-  <link rel="stylesheet" href="/admin/admin.css?v=20261207-01">
-  <script src="/admin/admin.js?v=20261207-01" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261207-02">
+  <script src="/admin/admin.js?v=20261207-02" defer></script>
 </head>
 <body>
   <!-- Banner sin internet -->
@@ -26,6 +26,7 @@
     <img id="splashImg" class="splash-img oculto" alt="">
     <div id="splashSpinner" class="spinner" aria-hidden="true"></div>
     <p id="splashTexto" class="texto-suave">Cargando…</p>
+    <button id="btnReintentarInit" type="button" class="btn-primario btn-compacto oculto">Reintentar</button>
   </section>
 
   <!-- Pantalla de Login (WhatsApp + contraseña) -->
@@ -447,15 +448,15 @@
             <span class="texto-ayuda">0 = sin límite</span>
           </div>
           <div class="grid-limites-super">
-            <label class="campo-mini">
+            <label class="campo-limite">
               <span>Espacio (MB)</span>
               <input id="tiendaLimiteMb" type="number" inputmode="numeric" min="0" value="2048">
             </label>
-            <label class="campo-mini">
+            <label class="campo-limite">
               <span>Máx. prods</span>
               <input id="tiendaLimiteProds" type="number" inputmode="numeric" min="0" value="0">
             </label>
-            <label class="campo-mini">
+            <label class="campo-limite">
               <span>Máx. fotos</span>
               <input id="tiendaLimiteFotos" type="number" inputmode="numeric" min="0" value="0">
             </label>
@@ -498,6 +499,26 @@
         <button id="btnConfirmarCropCircular" type="button" class="btn-primario btn-bloque">Usar logo circular</button>
         <button id="btnLogoNoCircular" type="button" class="btn-link-suave">No es circular (subir forma original)</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal Renombrar Categoría (en cascada) -->
+  <div id="modalRenombrarCat" class="modal-overlay oculto" role="dialog" aria-modal="true" aria-labelledby="tituloRenombrarCat">
+    <div class="modal-dialogo">
+      <div class="modal-dialogo-head">
+        <h2 id="tituloRenombrarCat">Renombrar categoría</h2>
+        <button id="btnCerrarRenombrarCat" type="button" class="btn-cerrar-x" aria-label="Cerrar">×</button>
+      </div>
+      <form id="formRenombrarCat" class="form-vertical" novalidate>
+        <input id="renombrarCatOrigen" type="hidden">
+        <p id="textoRenombrarCat" class="texto-suave">Se actualizarán automáticamente todos los productos que tengan esta categoría.</p>
+        <label class="campo">
+          <span>Nuevo nombre *</span>
+          <input id="renombrarCatDestino" type="text" required maxlength="60" autocomplete="off">
+        </label>
+        <p id="renombrarCatError" class="alerta-error oculto" role="alert"></p>
+        <button id="btnConfirmarRenombrarCat" type="submit" class="btn-primario btn-bloque">Guardar nuevo nombre</button>
+      </form>
     </div>
   </div>
 

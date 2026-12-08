@@ -35,6 +35,8 @@
     slotActivo: 0,
     assetKindActivo: '',
     guardando: false,
+    modalProdSeq: 0,
+    esperandoRedInit: false,
     tiendasSuper: [],
     superModalCats: []
   };
@@ -42,6 +44,11 @@
   // --- Solo con internet ---
   function actualizarEstadoRed() {
     $('bannerOffline').classList.toggle('oculto', navigator.onLine !== false);
+    if (navigator.onLine !== false && state.esperandoRedInit) {
+      state.esperandoRedInit = false;
+      init();
+      return;
+    }
     if (state.cliente?.slug) verificarCatalogoOnline(false);
   }
   window.addEventListener('online', actualizarEstadoRed);
@@ -49,6 +56,15 @@
   actualizarEstadoRed();
 
   // --- Utilidades ---
+  function escHtml(v) {
+    return String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function normalizar(v) {
     return String(v ?? '').trim().normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
@@ -155,30 +171,47 @@
   // --- API Helper ---
   async function api(path, options = {}) {
     if (navigator.onLine === false) {
-      throw new Error('Necesitás conexión a internet para continuar.');
+      throw Object.assign(new Error('Necesitás conexión a internet para continuar.'), { offline: true });
     }
     const headers = { ...(options.headers || {}) };
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
     if (options.body && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json';
     }
-    const resp = await fetch(API_BASE + path, { ...options, headers });
+    let resp;
+    try {
+      resp = await fetch(API_BASE + path, { ...options, headers });
+    } catch {
+      throw Object.assign(new Error('No pudimos conectarnos. Revisá tu señal de internet.'), { offline: true });
+    }
     const text = await resp.text();
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch {}
     if (resp.status === 401 && path !== '/api/auth/login') {
       cerrarSesion();
-      throw new Error('Tu sesión venció. Volvé a entrar.');
+      throw Object.assign(new Error('Tu sesión venció. Volvé a entrar.'), { status: 401 });
     }
     if (!resp.ok) {
-      throw new Error(data.error || `Error del servidor (${resp.status})`);
+      throw Object.assign(new Error(data.error || `Error del servidor (${resp.status})`), { status: resp.status });
     }
     return data;
   }
 
+  async function detectarTipoBinario(file) {
+    try {
+      const buf = await file.slice(0, 8).arrayBuffer();
+      const b = new Uint8Array(buf);
+      if (b.length >= 3 && b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'jpg';
+      if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 &&
+          b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A) return 'png';
+    } catch {}
+    return '';
+  }
+
   // --- Compresión suave a JPG alta calidad tipo revista ---
   async function prepararJpgAltaCalidad(file, maxLado = 1800, calidad = 0.90) {
-    if ((file.type === 'image/jpeg' || file.type === 'image/jpg') && file.size <= 450 * 1024) {
+    const tipoReal = await detectarTipoBinario(file);
+    if (tipoReal === 'jpg' && file.size <= 450 * 1024) {
       return file;
     }
     const bitmapUrl = URL.createObjectURL(file);
@@ -205,6 +238,38 @@
       const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', calidad));
       if (!blob) throw new Error('Error preparando la foto JPG.');
       return blob;
+    } finally {
+      URL.revokeObjectURL(bitmapUrl);
+    }
+  }
+
+  // Convierte logos no-circulares en WebP/HEIC a PNG respetando su forma original
+  async function prepararLogoOriginalCompatible(file, maxLado = 1024) {
+    const tipoReal = await detectarTipoBinario(file);
+    if ((tipoReal === 'png' || tipoReal === 'jpg') && file.size <= 5 * 1024 * 1024) {
+      return file;
+    }
+    const bitmapUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('No se pudo leer esa imagen.'));
+        el.src = bitmapUrl;
+      });
+      let { naturalWidth: w, naturalHeight: h } = img;
+      if (w > maxLado || h > maxLado) {
+        if (w >= h) { h = Math.round((h * maxLado) / w); w = maxLado; }
+        else { w = Math.round((w * maxLado) / h); h = maxLado; }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+      if (!blob) throw new Error('Error preparando el logo.');
+      return new File([blob], 'logo.png', { type: 'image/png' });
     } finally {
       URL.revokeObjectURL(bitmapUrl);
     }
@@ -530,9 +595,18 @@
         const precioCol = document.createElement('div');
         precioCol.className = 'fila-precio-col';
         if (p.promocion && Number(p.precio_descuento) > 0) {
-          precioCol.innerHTML = `<span class="fila-precio-tachado">${formatoPrecio(p.precio)}</span><span class="fila-precio-oferta">${formatoPrecio(p.precio_descuento)}</span>`;
+          const spAnt = document.createElement('span');
+          spAnt.className = 'fila-precio-tachado';
+          spAnt.textContent = formatoPrecio(p.precio);
+          const spOf = document.createElement('span');
+          spOf.className = 'fila-precio-oferta';
+          spOf.textContent = formatoPrecio(p.precio_descuento);
+          precioCol.append(spAnt, spOf);
         } else {
-          precioCol.innerHTML = `<span class="fila-precio">${formatoPrecio(p.precio)}</span>`;
+          const sp = document.createElement('span');
+          sp.className = 'fila-precio';
+          sp.textContent = formatoPrecio(p.precio);
+          precioCol.append(sp);
         }
         arriba.append(textos, precioCol);
 
@@ -569,7 +643,7 @@
         btnBorrar.className = 'btn-accion-silueta btn-borrar';
         btnBorrar.innerHTML = SVG_BASURA;
         btnBorrar.title = 'Enviar a papelera (7 días)';
-        btnBorrar.addEventListener('click', e => { e.stopPropagation(); enviarAPapelera(p); });
+        btnBorrar.addEventListener('click', e => { e.stopPropagation(); enviarAPapelera(p, btnBorrar); });
 
         const btnEditar = document.createElement('button');
         btnEditar.type = 'button';
@@ -632,13 +706,31 @@
     }
   }
 
-  async function enviarAPapelera(p) {
+  async function enviarAPapelera(p, btnEl = null) {
+    if (btnEl) btnEl.disabled = true;
+    const idxPrev = state.productos.findIndex(x => x.id === p.id);
+    if (idxPrev < 0) return;
+    const eliminado = state.productos.splice(idxPrev, 1)[0];
+    const copiaPapelera = { ...eliminado, deleted_at: new Date().toISOString().replace('T', ' ').slice(0, 19) };
+    state.papelera.unshift(copiaPapelera);
+    actualizarUIDrawer();
+    renderSelectCategorias();
+    renderCatalogo();
+    renderPapelera();
     try {
       await api(`/api/admin/products/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
       state.storageCache.delete(state.cliente.slug);
       toast('Movido a Papelera (se borra en 7 días)');
-      await cargarBootstrap();
-    } catch (error) { toast(error.message); }
+    } catch (error) {
+      // Revertir en caso de error
+      state.papelera = state.papelera.filter(x => x.id !== p.id);
+      state.productos.splice(idxPrev, 0, eliminado);
+      actualizarUIDrawer();
+      renderSelectCategorias();
+      renderCatalogo();
+      renderPapelera();
+      toast(error.message);
+    }
   }
 
   function salirModoSeleccion() {
@@ -681,19 +773,31 @@
           ? Math.floor((Date.now() - new Date(p.deleted_at.replace(' ', 'T') + 'Z').getTime()) / 86400000)
           : 0;
         const restantes = Math.max(1, 7 - diasPasados);
-        info.innerHTML = `<h3 class="fila-nombre">${p.nombre}</h3><div class="fila-codigo">Quedan ~${restantes} día${restantes === 1 ? '' : 's'}</div>`;
+        const hNom = document.createElement('h3');
+        hNom.className = 'fila-nombre';
+        hNom.textContent = p.nombre;
+        const sub = document.createElement('div');
+        sub.className = 'fila-codigo';
+        sub.textContent = `Quedan ~${restantes} día${restantes === 1 ? '' : 's'}`;
+        info.append(hNom, sub);
 
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn-primario btn-compacto';
         btn.textContent = 'Restaurar';
         btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          btn.textContent = 'Restaurando…';
           try {
             await api(`/api/admin/products/${encodeURIComponent(p.id)}/restore`, { method: 'POST' });
             state.storageCache.delete(state.cliente.slug);
             toast('Producto restaurado al catálogo');
             await cargarBootstrap();
-          } catch (err) { toast(err.message); }
+          } catch (err) {
+            toast(err.message);
+            btn.disabled = false;
+            btn.textContent = 'Restaurar';
+          }
         });
 
         card.append(info, btn);
@@ -723,19 +827,31 @@
           : 0;
         const restantes = Math.max(1, 7 - diasPasados);
         const codTxt = f.producto_codigo ? ` (#${f.producto_codigo})` : '';
-        info.innerHTML = `<h3 class="fila-nombre">${f.producto_nombre}${codTxt}</h3><div class="fila-codigo">Foto eliminada · quedan ~${restantes} día${restantes === 1 ? '' : 's'}</div>`;
+        const hNom = document.createElement('h3');
+        hNom.className = 'fila-nombre';
+        hNom.textContent = `${f.producto_nombre}${codTxt}`;
+        const sub = document.createElement('div');
+        sub.className = 'fila-codigo';
+        sub.textContent = `Foto eliminada · quedan ~${restantes} día${restantes === 1 ? '' : 's'}`;
+        info.append(hNom, sub);
 
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn-primario btn-compacto';
         btn.textContent = 'Restaurar';
         btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          btn.textContent = 'Restaurando…';
           try {
             await api(`/api/admin/trash-photos/${encodeURIComponent(f.id)}/restore`, { method: 'POST' });
             state.storageCache.delete(state.cliente.slug);
             toast('Foto restaurada a la prenda');
             await cargarBootstrap();
-          } catch (err) { toast(err.message); }
+          } catch (err) {
+            toast(err.message);
+            btn.disabled = false;
+            btn.textContent = 'Restaurar';
+          }
         });
 
         card.append(info, btn);
@@ -823,6 +939,7 @@
   }
 
   function abrirModalProducto(p) {
+    state.modalProdSeq++;
     state.editando = p || null;
     state.catsSeleccionadas = [p?.categoria_1, p?.categoria_2].filter(Boolean);
     $('modalTitulo').textContent = p ? 'Editar producto' : 'Nuevo producto';
@@ -851,11 +968,12 @@
   }
 
   function cerrarModalProducto() {
+    state.modalProdSeq++;
     $('modalProducto').classList.add('oculto');
     document.body.style.overflow = '';
   }
 
-  async function subirUnaFotoASlot(file, idx) {
+  async function subirUnaFotoASlot(file, idx, seq = state.modalProdSeq) {
     const anterior = state.fotosForm[idx];
     const preview = URL.createObjectURL(file);
     state.fotosForm[idx] = { url: preview, key: '', sizeLabel: '…', subiendo: true };
@@ -863,17 +981,21 @@
 
     try {
       const jpg = await prepararJpgAltaCalidad(file);
+      if (seq !== state.modalProdSeq) return 0;
       const kb = Math.max(1, Math.round(jpg.size / 1024));
       const res = await subirImagenR2(jpg, 'product');
+      if (seq !== state.modalProdSeq) return 0;
       state.fotosForm[idx] = { key: res.key, url: res.url, sizeLabel: `${kb} KB`, subiendo: false };
       return kb;
     } catch (err) {
-      state.fotosForm[idx] = anterior || null;
-      toast(err.message || `Error subiendo foto ${idx + 1}.`);
+      if (seq === state.modalProdSeq) {
+        state.fotosForm[idx] = anterior || null;
+        toast(err.message || `Error subiendo foto ${idx + 1}.`);
+      }
       return 0;
     } finally {
       URL.revokeObjectURL(preview);
-      renderGridFotos();
+      if (seq === state.modalProdSeq) renderGridFotos();
     }
   }
 
@@ -881,18 +1003,19 @@
     const lista = Array.from(event.target.files || []);
     if (!lista.length) return;
     const inicio = state.slotActivo;
+    const seq = state.modalProdSeq;
 
     if (inicio === 0 && lista.length > 1) {
       const seleccion = lista.slice(0, 3);
       if (lista.length > 3) toast('Se tomaron las primeras 3 fotos');
-      const resultados = await Promise.all(seleccion.map((f, idx) => subirUnaFotoASlot(f, idx)));
+      const resultados = await Promise.all(seleccion.map((f, idx) => subirUnaFotoASlot(f, idx, seq)));
       const ok = resultados.filter(Boolean).length;
-      if (ok) toast(`${ok} fotos subidas en orden`);
+      if (ok && seq === state.modalProdSeq) toast(`${ok} fotos subidas en orden`);
       return;
     }
 
-    const kb = await subirUnaFotoASlot(lista[0], inicio);
-    if (kb) toast(`Foto ${inicio + 1} subida (${kb} KB JPG)`);
+    const kb = await subirUnaFotoASlot(lista[0], inicio, seq);
+    if (kb && seq === state.modalProdSeq) toast(`Foto ${inicio + 1} subida (${kb} KB JPG)`);
   }
 
   async function guardarProducto(event) {
@@ -937,6 +1060,12 @@
     const descuentoRaw = $('prodDescuento').value.trim();
     if (promocion && !(Number(descuentoRaw) > 0)) {
       errEl.textContent = 'Ingresá el precio con descuento para poder guardar.';
+      errEl.classList.remove('oculto');
+      $('prodDescuento').focus();
+      return;
+    }
+    if (promocion && Number(descuentoRaw) >= Number(precioRaw)) {
+      errEl.textContent = 'El precio con descuento debe ser menor al precio normal.';
       errEl.classList.remove('oculto');
       $('prodDescuento').focus();
       return;
@@ -988,6 +1117,15 @@
   }
 
   // --- Configuración de Tienda ---
+  function abrirModalRenombrarCat(cat) {
+    $('renombrarCatOrigen').value = cat;
+    $('renombrarCatDestino').value = cat;
+    $('textoRenombrarCat').textContent = `Renombrá "${cat}". Todos los productos que la tengan se actualizarán automáticamente.`;
+    $('renombrarCatError').classList.add('oculto');
+    $('modalRenombrarCat').classList.remove('oculto');
+    setTimeout(() => $('renombrarCatDestino').focus(), 40);
+  }
+
   function cargarFormConfig() {
     const c = state.cliente;
     if (!c) return;
@@ -1026,27 +1164,7 @@
           btn.type = 'button';
           btn.className = 'btn-renombrar-cat';
           btn.textContent = 'Renombrar';
-          btn.addEventListener('click', async () => {
-            const nuevo = prompt(`Nuevo nombre para "${cat}":`, cat);
-            if (nuevo === null) return;
-            const limpio = nuevo.trim();
-            if (!limpio || limpio === cat) return;
-            btn.disabled = true;
-            btn.textContent = 'Guardando…';
-            try {
-              const res = await api('/api/admin/categories/rename', {
-                method: 'POST',
-                body: JSON.stringify({ slug: state.cliente.slug, from: cat, to: limpio })
-              });
-              toast(`Categoría renombrada (${res.actualizados || 0} productos actualizados)`);
-              await cargarBootstrap();
-              cargarFormConfig();
-            } catch (err) {
-              toast(err.message);
-              btn.disabled = false;
-              btn.textContent = 'Renombrar';
-            }
-          });
+          btn.addEventListener('click', () => abrirModalRenombrarCat(cat));
           row.append(lbl, btn);
           contCats.append(row);
         }
@@ -1070,12 +1188,28 @@
 
   function cerrarCropLogo() {
     $('modalCropLogo').classList.add('oculto');
+    document.body.style.overflow = '';
     if (cropState.url) { URL.revokeObjectURL(cropState.url); cropState.url = ''; }
     cropState.file = null;
     cropState.img = null;
+    cropState.dragging = false;
+  }
+
+  function limitarOffsetCrop() {
+    if (!cropState.img) return;
+    const W = $('cropCanvas').width;
+    const r = W * 0.44;
+    const s = cropState.baseScale * cropState.scale;
+    const dw = cropState.img.naturalWidth * s;
+    const dh = cropState.img.naturalHeight * s;
+    const maxX = Math.max(r * 0.65, dw / 2);
+    const maxY = Math.max(r * 0.65, dh / 2);
+    cropState.offsetX = Math.max(-maxX, Math.min(maxX, cropState.offsetX));
+    cropState.offsetY = Math.max(-maxY, Math.min(maxY, cropState.offsetY));
   }
 
   function dibujarCropCanvas() {
+    limitarOffsetCrop();
     const canvas = $('cropCanvas');
     const ctx = canvas.getContext('2d');
     const W = canvas.width;
@@ -1126,6 +1260,7 @@
       cropState.offsetY = 0;
       $('cropZoom').value = '1';
       $('modalCropLogo').classList.remove('oculto');
+      document.body.style.overflow = 'hidden';
       dibujarCropCanvas();
     };
     img.onerror = () => {
@@ -1138,6 +1273,7 @@
   function exportarLogoCircularBlob() {
     return new Promise((resolve, reject) => {
       if (!cropState.img) return reject(new Error('Sin imagen'));
+      limitarOffsetCrop();
       const OUT = 512;
       const W = $('cropCanvas').width;
       const rPreview = W * 0.44;
@@ -1175,7 +1311,8 @@
     btnN.disabled = true;
     toast('Subiendo logo…');
     try {
-      const res = await subirImagenR2(fileToUpload, 'logo');
+      const listo = esCircular ? fileToUpload : await prepararLogoOriginalCompatible(fileToUpload);
+      const res = await subirImagenR2(listo, 'logo');
       const upd = await api('/api/admin/settings', {
         method: 'PATCH',
         body: JSON.stringify({
@@ -1207,7 +1344,8 @@
     }
     toast(`Subiendo ${kind}…`);
     try {
-      const res = await subirImagenR2(file, kind);
+      const listo = await prepararLogoOriginalCompatible(file, 1024);
+      const res = await subirImagenR2(listo, kind);
       const patch = { slug: state.cliente.slug };
       patch[`${kind}_key`] = res.key;
       const upd = await api('/api/admin/settings', { method: 'PATCH', body: JSON.stringify(patch) });
@@ -1233,7 +1371,7 @@
       const dia = new Date().toISOString().slice(0, 10);
       a.download = slug ? `revista-${slug}-${dia}.json` : `revista-respaldo-global-${dia}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
       toast('Base de datos descargada');
     } catch (err) { toast(err.message); }
   }
@@ -1244,33 +1382,36 @@
     try {
       const data = await api('/api/super/clients');
       state.tiendasSuper = data.tiendas || [];
+      state.tiendas = state.tiendasSuper.map(x => ({ id: x.id, slug: x.slug, nombre: x.nombre, activo: Boolean(x.activo) }));
+      if (state.cliente?.slug) actualizarUIDrawer();
       cont.replaceChildren();
       for (const t of state.tiendasSuper) {
         const card = document.createElement('div');
         card.className = 'card-tienda-super';
         const passReal = t.acceso?.password || '—';
         const wppLogin = formatoTelefono(t.acceso?.whatsapp || t.whatsapp);
+        const colorSeguro = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(t.color_hex || '') ? t.color_hex : '#77b6d4';
 
         const nDisp = Number(t.dispositivos_activos || 0);
         const dispTxt = nDisp === 1 ? 'en 1 dispositivo' : `en ${nDisp} dispositivos`;
         card.innerHTML = `
           <div class="tienda-super-top">
             <div>
-              <strong>${t.nombre}</strong>
-              <span class="etiqueta-suave">/${t.slug} · ${t.activo ? 'Activa' : 'Pausada'}</span>
+              <strong>${escHtml(t.nombre)}</strong>
+              <span class="etiqueta-suave">/${escHtml(t.slug)} · ${t.activo ? 'Activa' : 'Pausada'}</span>
             </div>
-            <span style="width:22px;height:22px;border-radius:50%;background:${t.color_hex};border:1px solid #ddd"></span>
+            <span style="width:22px;height:22px;border-radius:50%;background:${colorSeguro};border:1px solid #ddd"></span>
           </div>
           <div class="tienda-super-meta">
-            <span>📦 ${t.total_productos} productos</span>
-            <span>🖼️ ${t.total_fotos ?? 0} fotos</span>
-            <span>💾 ${t.peso_mb ?? 0} MB</span>
-            <span>👁 ${t.visitas_totales ?? t.visitas_mes ?? 0} visitas totales</span>
-            <span>📱 ${dispTxt}</span>
+            <span>📦 ${Number(t.total_productos || 0)} productos</span>
+            <span>🖼️ ${Number(t.total_fotos ?? 0)} fotos</span>
+            <span>💾 ${Number(t.peso_mb ?? 0)} MB</span>
+            <span>👁 ${Number(t.visitas_totales ?? t.visitas_mes ?? 0)} visitas totales</span>
+            <span>📱 ${escHtml(dispTxt)}</span>
           </div>
           <div class="tienda-credenciales">
-            <div class="cred-fila"><span>WhatsApp login:</span><span class="cred-valor">${wppLogin}</span></div>
-            <div class="cred-fila"><span>Contraseña:</span><span class="cred-valor">${passReal}</span></div>
+            <div class="cred-fila"><span>WhatsApp login:</span><span class="cred-valor">${escHtml(wppLogin)}</span></div>
+            <div class="cred-fila"><span>Contraseña:</span><span class="cred-valor">${escHtml(passReal)}</span></div>
           </div>
         `;
 
@@ -1315,7 +1456,10 @@
         cont.append(card);
       }
     } catch (err) {
-      cont.innerHTML = `<p class="alerta-error">${err.message}</p>`;
+      const pErr = document.createElement('p');
+      pErr.className = 'alerta-error';
+      pErr.textContent = err.message || 'No se pudieron cargar las tiendas.';
+      cont.replaceChildren(pErr);
     }
   }
 
@@ -1370,6 +1514,15 @@
   }
   function cerrarDrawer() { $('drawerOverlay').classList.add('oculto'); }
 
+  function cerrarTodosModales() {
+    cerrarModalProducto();
+    cerrarCropLogo();
+    ['modalTienda', 'modalCerrarSesiones', 'modalOlvide', 'modalInstalarPwa', 'modalRenombrarCat'].forEach(id => {
+      $(id)?.classList.add('oculto');
+    });
+    document.body.style.overflow = '';
+  }
+
   function cerrarSesion() {
     if (state.token) {
       fetch(`${API_BASE}/api/auth/logout`, {
@@ -1379,8 +1532,28 @@
     }
     state.token = '';
     state.user = null;
+    state.cliente = null;
+    state.tiendas = [];
+    state.visitas = { hoy: 0, mes: 0 };
+    state.productos = [];
+    state.papelera = [];
+    state.papeleraFotos = [];
+    state.tiendasSuper = [];
+    state.storageCache.clear();
+    state.editando = null;
+    state.fotosForm = [null, null, null];
+    state.catsSeleccionadas = [];
+    state.modoSeleccion = false;
+    state.seleccionados.clear();
+    state.esperandoRedInit = false;
     try { localStorage.removeItem(SESSION_KEY); } catch {}
+    cerrarTodosModales();
     cerrarDrawer();
+    ['listaProductos', 'listaPapelera', 'listaTiendasSuper', 'listaCategoriasConfig', 'superCatsChips'].forEach(id => {
+      $(id)?.replaceChildren();
+    });
+    $('barraSeleccion')?.classList.add('oculto');
+    $('btnToggleSeleccion')?.classList.remove('activo');
     $('loginPassword').value = '';
     mostrarVista('vistaLogin');
   }
@@ -1414,6 +1587,45 @@
     } finally {
       btn.disabled = false;
       btn.textContent = 'Cambiar contraseña y cerrar sesiones';
+    }
+  });
+
+  // Modal Renombrar Categoría (en cascada)
+  $('btnCerrarRenombrarCat').addEventListener('click', () => $('modalRenombrarCat').classList.add('oculto'));
+  $('formRenombrarCat').addEventListener('submit', async e => {
+    e.preventDefault();
+    const errEl = $('renombrarCatError');
+    errEl.classList.add('oculto');
+    const from = $('renombrarCatOrigen').value.trim();
+    const to = $('renombrarCatDestino').value.trim();
+    if (!to) {
+      errEl.textContent = 'Escribí el nuevo nombre de la categoría.';
+      errEl.classList.remove('oculto');
+      $('renombrarCatDestino').focus();
+      return;
+    }
+    if (to === from) {
+      $('modalRenombrarCat').classList.add('oculto');
+      return;
+    }
+    const btn = $('btnConfirmarRenombrarCat');
+    btn.disabled = true;
+    btn.textContent = 'Actualizando…';
+    try {
+      const res = await api('/api/admin/categories/rename', {
+        method: 'POST',
+        body: JSON.stringify({ slug: state.cliente.slug, from, to })
+      });
+      $('modalRenombrarCat').classList.add('oculto');
+      toast(`Categoría renombrada (${res.actualizados || 0} productos actualizados)`);
+      await cargarBootstrap();
+      cargarFormConfig();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('oculto');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Guardar nuevo nombre';
     }
   });
 
@@ -1489,6 +1701,22 @@
   $('drawerOverlay').addEventListener('click', e => { if (e.target === $('drawerOverlay')) cerrarDrawer(); });
   $('btnCerrarSesion').addEventListener('click', cerrarSesion);
 
+  // Cerrar modales al tocar el fondo oscuro o presionar Escape
+  ['modalTienda', 'modalCerrarSesiones', 'modalOlvide', 'modalInstalarPwa', 'modalRenombrarCat'].forEach(id => {
+    const el = $(id);
+    el?.addEventListener('click', e => { if (e.target === el) el.classList.add('oculto'); });
+  });
+  $('modalCropLogo')?.addEventListener('click', e => { if (e.target === $('modalCropLogo')) cerrarCropLogo(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (!$('drawerOverlay').classList.contains('oculto')) { cerrarDrawer(); return; }
+    if (!$('modalCropLogo').classList.contains('oculto')) { cerrarCropLogo(); return; }
+    if (!$('modalProducto').classList.contains('oculto')) { cerrarModalProducto(); return; }
+    ['modalRenombrarCat', 'modalTienda', 'modalCerrarSesiones', 'modalOlvide', 'modalInstalarPwa'].forEach(id => {
+      $(id)?.classList.add('oculto');
+    });
+  });
+
   $('drawerSelectorTienda').addEventListener('change', async e => {
     await cargarBootstrap(e.target.value);
     cambiarSeccion('catalogo');
@@ -1545,6 +1773,9 @@
     const ids = [...state.seleccionados];
     if (!ids.length) return;
     if (!confirm(`¿Enviar ${ids.length} producto(s) a la Papelera (7 días)?`)) return;
+    const btn = $('btnBorrarSeleccion');
+    btn.disabled = true;
+    btn.textContent = 'Enviando…';
     try {
       await Promise.all(ids.map(id => api(`/api/admin/products/${encodeURIComponent(id)}`, { method: 'DELETE' })));
       state.storageCache.delete(state.cliente.slug);
@@ -1552,6 +1783,10 @@
       toast(`${ids.length} producto(s) enviados a Papelera`);
       await cargarBootstrap();
     } catch (err) { toast(err.message); }
+    finally {
+      btn.disabled = false;
+      btn.textContent = 'Enviar a papelera';
+    }
   });
 
   $('btnRefrescar').addEventListener('click', () => {
@@ -1665,7 +1900,7 @@
   // Super Admin eventos
   $('btnNuevaTienda').addEventListener('click', () => abrirModalTienda(null));
   $('btnCerrarModalTienda').addEventListener('click', () => $('modalTienda').classList.add('oculto'));
-  $('btnSuperAddCat').addEventListener('click', () => {
+  const agregarCatSuper = () => {
     const v = $('inputSuperNuevaCat').value.trim();
     if (!v) return;
     if (!state.superModalCats.some(c => normalizar(c) === normalizar(v))) {
@@ -1673,12 +1908,20 @@
       renderSuperCatsChips();
     }
     $('inputSuperNuevaCat').value = '';
+  };
+  $('btnSuperAddCat').addEventListener('click', agregarCatSuper);
+  $('inputSuperNuevaCat').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); agregarCatSuper(); }
   });
+
   $('formTienda').addEventListener('submit', async e => {
     e.preventDefault();
     const errEl = $('tiendaError');
     errEl.classList.add('oculto');
     const id = $('tiendaId').value;
+    const btn = $('btnGuardarTienda');
+    btn.disabled = true;
+    btn.textContent = 'Guardando…';
     try {
       const limite_mb = Math.max(0, Number($('tiendaLimiteMb').value) || 0);
       const limite_productos = Math.max(0, Number($('tiendaLimiteProds').value) || 0);
@@ -1721,9 +1964,15 @@
       $('modalTienda').classList.add('oculto');
       toast(id ? 'Tienda actualizada' : 'Tienda creada');
       await cargarTiendasSuper();
+      if (state.cliente?.id && id && state.cliente.id === id) {
+        await cargarBootstrap(state.cliente.slug).catch(() => {});
+      }
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('oculto');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Guardar tienda';
     }
   });
 
@@ -1797,9 +2046,16 @@
   $('btnCerrarInstalarPwa')?.addEventListener('click', () => $('modalInstalarPwa').classList.add('oculto'));
   actualizarBotonesInstalar();
 
+  $('btnReintentarInit')?.addEventListener('click', () => init());
+
   // --- Inicio ---
   async function init() {
     state.slugRuta = leerSlugDeRuta();
+    state.esperandoRedInit = false;
+    $('splashSpinner')?.classList.remove('oculto');
+    $('btnReintentarInit')?.classList.add('oculto');
+    $('splashTexto').textContent = 'Cargando…';
+    mostrarVista('vistaSplash');
 
     if (state.slugRuta) {
       try {
@@ -1823,7 +2079,20 @@
           cambiarSeccion('catalogo');
         }
         return;
-      } catch {}
+      } catch (err) {
+        // Si falló por falta de señal o caída temporal del servidor (no 401), NO mandar al login ni borrar la sesión
+        const sinRed = Boolean(err?.offline || navigator.onLine === false);
+        if (state.token && (sinRed || (err?.status >= 500))) {
+          state.esperandoRedInit = sinRed;
+          $('splashSpinner')?.classList.add('oculto');
+          $('splashTexto').textContent = sinRed
+            ? 'Vos estás sin Internet. Reconectá para entrar.'
+            : 'No pudimos conectarnos con el servidor. Tocá Reintentar.';
+          $('btnReintentarInit')?.classList.remove('oculto');
+          mostrarVista('vistaSplash');
+          return;
+        }
+      }
     }
     mostrarVista('vistaLogin');
   }
