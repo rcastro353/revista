@@ -12,8 +12,8 @@
   <link id="manifestLink" rel="manifest" href="/admin/manifest.json">
   <link id="faviconLink" rel="icon" type="image/png" href="/admin/icon-192.png">
   <link id="appleIconLink" rel="apple-touch-icon" href="/admin/icon-512.png">
-  <link rel="stylesheet" href="/admin/admin.css?v=20261128-08">
-  <script src="/admin/admin.js?v=20261129-02" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=20261207-01">
+  <script src="/admin/admin.js?v=20261207-01" defer></script>
 </head>
 <body>
   <!-- Banner sin internet -->
@@ -269,6 +269,12 @@
         </div>
 
         <button id="btnGuardarConfig" type="submit" class="btn-primario btn-bloque">Guardar configuración</button>
+
+        <div class="card-seccion">
+          <h3>Categorías de tu tienda</h3>
+          <p class="texto-suave" style="margin:0 0 10px;font-size:13px">Si renombrás una categoría, todos los productos que la tengan se actualizan automáticamente.</p>
+          <div id="listaCategoriasConfig" class="lista-cats-config"></div>
+        </div>
       </form>
     </main>
 

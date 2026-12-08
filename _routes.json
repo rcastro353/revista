@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": [
+    "/admin",
+    "/admin/*",
+    "/style.css",
+    "/engine.js",
+    "/index.html",
+    "/favicon.ico",
+    "/robots.txt"
+  ]
+}

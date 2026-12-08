@@ -8,6 +8,7 @@ function esc(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
@@ -34,7 +35,8 @@ export async function onRequestGet({ request, next }) {
     const brand = await resp.json();
     const nombre = esc(brand.nombre || 'Catálogo digital');
     const desc = esc('Explora nuestro catálogo digital');
-    const imagen = esc(brand.logo || brand.favicon || '');
+    const imgRaw = String(brand.logo || brand.favicon || '').trim();
+    const imagen = /^https:\/\//i.test(imgRaw) ? esc(imgRaw) : '';
     const canonical = esc(url.href);
 
     const html = `<!doctype html>
@@ -61,7 +63,10 @@ export async function onRequestGet({ request, next }) {
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'public, max-age=300'
+        'Cache-Control': 'public, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
       }
     });
   } catch {

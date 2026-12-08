@@ -9,8 +9,13 @@ const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const ALLOWED_MIME = new Map([
   ['image/jpeg', 'jpg'],
   ['image/jpg', 'jpg'],
-  ['image/png', 'png'],
-  ['image/webp', 'webp']
+  ['image/png', 'png']
+]);
+const ALLOWED_UPLOAD_KINDS = new Set(['product', 'logo', 'favicon', 'splash']);
+const SLUGS_RESERVADOS = new Set([
+  'admin', 'api', 'assets', 'functions', 'demo', 'index', 'style', 'engine',
+  'static', 'public', 'login', 'logout', 'super', 'superadmin', 'revista',
+  'manifest', 'sw', 'robots', 'sitemap', 'favicon', '_backups', '_redirects', '_routes', '_headers'
 ]);
 
 // --- Utilidades generales ---
@@ -32,6 +37,22 @@ function limpiarSlug(valor) {
     .toLowerCase()
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9_-]/g, '');
+}
+
+function detectarImagenReal(buffer) {
+  const b = new Uint8Array(buffer);
+  if (b.length >= 3 && b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'jpg';
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 &&
+      b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A) return 'png';
+  return '';
+}
+
+function claveR2PerteneceATienda(key, slug) {
+  const k = String(key || '').trim();
+  const s = limpiarSlug(slug);
+  if (!k || !s) return false;
+  if (/^https?:\/\//i.test(k) || k.startsWith('/') || k.includes('..') || k.includes('\\')) return false;
+  return k.startsWith(`${s}/`) && k.length > s.length + 1;
 }
 
 function parseJsonArray(texto) {
@@ -57,14 +78,14 @@ function extraerClaveR2(valor, r2PublicUrl) {
   if (!s) return '';
   const base = String(r2PublicUrl || '').trim().replace(/\/+$/, '');
   if (base && s.startsWith(base + '/')) {
-    return decodeURIComponent(s.slice(base.length + 1));
+    try { return decodeURIComponent(s.slice(base.length + 1)); } catch { return ''; }
   }
   if (!/^https?:\/\//i.test(s) && s.includes('/')) return s.replace(/^\/+/, '');
   return '';
 }
 
 function fechaNicaraguaISO() {
-  // GMT-6 (Nicaragua) para conteo exacto de "Visitas hoy" y "Este mes"
+  // GMT-6 (Nicaragua) para conteo exacto de visitas diarias
   const ms = Date.now() - 6 * 60 * 60 * 1000;
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -73,8 +94,8 @@ function corsHeaders(request, env) {
   const origin = request.headers.get('Origin') || '';
   const permitidos = String(env.ALLOWED_ORIGINS || '')
     .split(',').map(s => s.trim()).filter(Boolean);
-  let allowOrigin = permitidos[0] || '*';
-  if (origin && (permitidos.includes(origin) || origin.endsWith('.revista-oti.pages.dev'))) {
+  let allowOrigin = permitidos[0] || 'https://revista-oti.pages.dev';
+  if (origin && (permitidos.includes(origin) || /^https:\/\/[a-z0-9-]+\.revista-oti\.pages\.dev$/i.test(origin))) {
     allowOrigin = origin;
   }
   return {
@@ -99,7 +120,7 @@ function jsonResp(datos, status, request, env, extra = {}) {
   });
 }
 
-// --- Criptografía (AES-GCM para contraseñas + HMAC-SHA256 para JWT) ---
+// --- Criptografía (AES-GCM para contraseñas + HMAC-SHA256 para JWT + comparación en tiempo constante) ---
 function hexToBytes(hex) {
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < bytes.length; i++) {
@@ -128,6 +149,37 @@ function b64urlEncode(bytes) {
 function b64urlDecode(str) {
   const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
   return base64ToBytes(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+}
+
+async function compararTiempoConstante(a, b) {
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(String(a ?? ''))),
+    crypto.subtle.digest('SHA-256', enc.encode(String(b ?? '')))
+  ]);
+  if (typeof crypto.subtle.timingSafeEqual === 'function') {
+    return crypto.subtle.timingSafeEqual(ha, hb);
+  }
+  const va = new Uint8Array(ha), vb = new Uint8Array(hb);
+  let diff = 0;
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
+
+async function verificarRateLimit(request, clave, maxIntentos, ventanaSeg) {
+  try {
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    const urlKey = new Request(
+      new URL('/__revista_rl_v1__?k=' + encodeURIComponent(`${ip}:${clave}`), request.url).toString()
+    );
+    const hit = await caches.default.match(urlKey);
+    const count = hit ? Number(await hit.text()) || 0 : 0;
+    if (count >= maxIntentos) return true;
+    await caches.default.put(urlKey, new Response(String(count + 1), {
+      headers: { 'Cache-Control': `max-age=${ventanaSeg}` }
+    }));
+  } catch {}
+  return false;
 }
 
 async function encryptPassword(plain, secretHex) {
@@ -162,20 +214,24 @@ async function signJwt(payload, secretHex) {
 }
 
 async function verifyJwt(token, secretHex) {
-  const parts = String(token || '').split('.');
-  if (parts.length !== 3) return null;
-  const [header, body, sigB64] = parts;
-  const key = await crypto.subtle.importKey('raw', hexToBytes(secretHex), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
-  const ok = await crypto.subtle.verify(
-    'HMAC',
-    key,
-    b64urlDecode(sigB64),
-    new TextEncoder().encode(`${header}.${body}`)
-  );
-  if (!ok) return null;
-  const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body)));
-  if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
-  return payload;
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 3) return null;
+    const [header, body, sigB64] = parts;
+    const key = await crypto.subtle.importKey('raw', hexToBytes(secretHex), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    const ok = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      b64urlDecode(sigB64),
+      new TextEncoder().encode(`${header}.${body}`)
+    );
+    if (!ok) return null;
+    const payload = JSON.parse(new TextDecoder().decode(b64urlDecode(body)));
+    if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 async function autenticar(request, env) {
@@ -183,18 +239,16 @@ async function autenticar(request, env) {
   const match = auth.match(/^Bearer\s+(.+)$/i);
   if (!match) return null;
   const claims = await verifyJwt(match[1].trim(), env.AUTH_SECRET);
-  if (!claims?.uid) return null;
-  if (claims.sid) {
-    const ses = await env.DB.prepare(
-      "SELECT id FROM sessions WHERE id = ? AND expires_at > datetime('now') LIMIT 1"
-    ).bind(claims.sid).first();
-    if (!ses) return null;
-  }
+  if (!claims?.uid || !claims?.sid) return null;
+  const ses = await env.DB.prepare(
+    "SELECT id FROM sessions WHERE id = ? AND expires_at > datetime('now') LIMIT 1"
+  ).bind(claims.sid).first();
+  if (!ses) return null;
   const user = await env.DB.prepare(
     'SELECT id, whatsapp, role, client_id, activo FROM users WHERE id = ? AND activo = 1 LIMIT 1'
   ).bind(claims.uid).first();
   if (!user) return null;
-  return { ...user, sid: claims.sid || '' };
+  return { ...user, sid: claims.sid };
 }
 
 async function purgarCacheCatalogo(slug, request) {
@@ -202,6 +256,51 @@ async function purgarCacheCatalogo(slug, request) {
     const clave = new Request(new URL('/__revista_d1_v1__?slug=' + encodeURIComponent(normalizar(slug)), request.url).toString());
     await caches.default.delete(clave);
   } catch {}
+}
+
+async function purgarCacheAlmacenamiento(slug, request) {
+  try {
+    const clave = new Request(new URL('/__revista_storage_v1__?slug=' + encodeURIComponent(slug), request.url).toString());
+    await caches.default.delete(clave);
+  } catch {}
+}
+
+// --- Validación estricta de unicidad entre tiendas (nombre, slug y WhatsApp login/público) ---
+async function validarUnicidadTienda(env, { excludeClientId = '', nombre = '', slug = '', loginWhatsapp = '', publicWhatsapp = '' }) {
+  const [clientsRes, usersRes] = await Promise.all([
+    env.DB.prepare('SELECT id, slug, nombre, whatsapp FROM clients').all(),
+    env.DB.prepare('SELECT id, whatsapp, role, client_id FROM users').all()
+  ]);
+  const nomNorm = nombre ? normalizar(nombre) : '';
+  const slugLow = slug ? limpiarSlug(slug) : '';
+  const wpps = [...new Set([normalizarWhatsApp(loginWhatsapp), normalizarWhatsApp(publicWhatsapp)].filter(Boolean))];
+
+  if (slugLow && SLUGS_RESERVADOS.has(slugLow)) {
+    return 'Ese enlace está reservado por el sistema. Elegí otro nombre de enlace.';
+  }
+
+  for (const c of (clientsRes.results || [])) {
+    if (excludeClientId && c.id === excludeClientId) continue;
+    if (nomNorm && normalizar(c.nombre) === nomNorm) {
+      return `Ya existe otra tienda llamada "${c.nombre}". Elegí un nombre distinto.`;
+    }
+    if (slugLow && limpiarSlug(c.slug) === slugLow) {
+      return `El enlace "/${c.slug}" ya está en uso por otra tienda.`;
+    }
+    const cWpp = normalizarWhatsApp(c.whatsapp);
+    if (cWpp && wpps.includes(cWpp)) {
+      return 'Ese número de WhatsApp ya está registrado en otra tienda.';
+    }
+  }
+
+  for (const u of (usersRes.results || [])) {
+    if (excludeClientId && u.client_id && u.client_id === excludeClientId) continue;
+    const uWpp = normalizarWhatsApp(u.whatsapp);
+    if (uWpp && wpps.includes(uWpp)) {
+      return 'Ese número de WhatsApp ya está registrado en otra cuenta.';
+    }
+  }
+  return '';
 }
 
 function categoriasProducto(row) {
@@ -448,6 +547,10 @@ async function handleLogin(request, env) {
     return jsonResp({ error: 'Ingresá tu WhatsApp y contraseña.' }, 400, request, env);
   }
 
+  if (await verificarRateLimit(request, `login:${wpp}`, 12, 300)) {
+    return jsonResp({ error: 'Demasiados intentos. Esperá unos minutos antes de volver a intentar.' }, 429, request, env);
+  }
+
   const user = await env.DB.prepare(
     'SELECT id, whatsapp, password_enc, role, client_id, activo FROM users WHERE whatsapp = ? AND activo = 1 LIMIT 1'
   ).bind(wpp).first();
@@ -457,7 +560,7 @@ async function handleLogin(request, env) {
   }
 
   const realPass = await decryptPassword(user.password_enc, env.AUTH_SECRET);
-  if (realPass !== password) {
+  if (!(await compararTiempoConstante(realPass, password))) {
     return jsonResp({ error: 'WhatsApp o contraseña incorrectos.' }, 401, request, env);
   }
 
@@ -487,6 +590,9 @@ async function handleLogout(user, request, env) {
 }
 
 async function handleCheckWhatsApp(request, env) {
+  if (await verificarRateLimit(request, 'checkwpp', 20, 300)) {
+    return jsonResp({ error: 'Demasiados intentos. Esperá unos minutos.' }, 429, request, env);
+  }
   const body = await request.json().catch(() => ({}));
   const wpp = normalizarWhatsApp(body.whatsapp);
   const supportWhatsapp = env.SUPERADMIN_WHATSAPP || '50581536640';
@@ -497,7 +603,7 @@ async function handleCheckWhatsApp(request, env) {
     `SELECT u.id, u.whatsapp, c.nombre AS negocio
      FROM users u
      LEFT JOIN clients c ON c.id = u.client_id
-     WHERE u.whatsapp = ? AND u.activo = 1 LIMIT 1`
+     WHERE u.whatsapp = ? AND u.activo = 1 AND u.role != 'superadmin' LIMIT 1`
   ).bind(wpp).first();
   if (!row) {
     return jsonResp({ exists: false, supportWhatsapp }, 200, request, env);
@@ -610,6 +716,7 @@ async function renombrarFotosProducto(env, slug, categoria1, codigo, fotosKeys) 
   const usadasEnLote = new Set(fotosKeys);
 
   for (const key of fotosKeys) {
+    if (!claveR2PerteneceATienda(key, slug)) continue;
     const nombreArchivo = key.split('/').pop() || '';
     // Solo renombrar fotos recién subidas (formato temporal <timestamp>-<rand>.jpg)
     if (!/^\d{13}-[a-f0-9]{10}\.jpg$/i.test(nombreArchivo)) {
@@ -707,8 +814,19 @@ async function handleRestoreTrashPhoto(user, trashPhotoId, request, env) {
   if (user.role !== 'superadmin' && row.client_id !== user.client_id) {
     return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
   }
-  const prod = await env.DB.prepare('SELECT id, client_id, fotos FROM products WHERE id = ? LIMIT 1').bind(row.product_id).first();
-  if (!prod) return jsonResp({ error: 'El producto original ya no existe.' }, 404, request, env);
+  const prod = await env.DB.prepare('SELECT id, client_id, fotos, deleted_at FROM products WHERE id = ? LIMIT 1').bind(row.product_id).first();
+  if (!prod) {
+    await env.DB.prepare('DELETE FROM trash_photos WHERE id = ?').bind(trashPhotoId).run().catch(() => {});
+    return jsonResp({ error: 'El producto original ya no existe.' }, 404, request, env);
+  }
+  if (prod.deleted_at) {
+    return jsonResp({ error: 'Ese producto está en la Papelera. Restauralo primero antes de restaurar esta foto.' }, 400, request, env);
+  }
+
+  const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(row.client_id).first();
+  if (!tienda?.slug || !claveR2PerteneceATienda(row.r2_key, tienda.slug)) {
+    return jsonResp({ error: 'Clave de imagen inválida para esta tienda.' }, 403, request, env);
+  }
 
   const fotos = parseJsonArray(prod.fotos).filter(Boolean);
   if (fotos.length >= 3 && !fotos.includes(row.r2_key)) {
@@ -716,12 +834,15 @@ async function handleRestoreTrashPhoto(user, trashPhotoId, request, env) {
   }
   if (!fotos.includes(row.r2_key)) fotos.push(row.r2_key);
 
-  await env.DB.prepare("UPDATE products SET fotos = ?, updated_at = datetime('now') WHERE id = ?")
-    .bind(JSON.stringify(fotos), prod.id).run();
-  await env.DB.prepare('DELETE FROM trash_photos WHERE id = ?').bind(trashPhotoId).run();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE products SET fotos = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(fotos), prod.id),
+    env.DB.prepare('DELETE FROM trash_photos WHERE id = ?').bind(trashPhotoId)
+  ]);
 
-  const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(row.client_id).first();
-  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  await Promise.all([
+    purgarCacheCatalogo(tienda.slug, request),
+    purgarCacheAlmacenamiento(tienda.slug, request)
+  ]);
   return jsonResp({ ok: true }, 200, request, env);
 }
 
@@ -740,10 +861,10 @@ async function handleCreateProduct(user, request, env) {
     }
   }
 
-  const nombre = String(body.nombre || '').trim();
-  const codigo = String(body.codigo || '').trim();
-  const cat1 = String(body.categoria_1 || '').trim();
-  const cat2 = String(body.categoria_2 || '').trim();
+  const nombre = String(body.nombre || '').trim().slice(0, 140);
+  const codigo = String(body.codigo || '').trim().slice(0, 60);
+  const cat1 = String(body.categoria_1 || '').trim().slice(0, 60);
+  const cat2 = String(body.categoria_2 || '').trim().slice(0, 60);
   const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : NaN;
   if (!nombre) return jsonResp({ error: 'Escribí el nombre del producto.' }, 400, request, env);
   if (!codigo) return jsonResp({ error: 'Escribí el código del producto.' }, 400, request, env);
@@ -756,12 +877,20 @@ async function handleCreateProduct(user, request, env) {
   if (promocion && !(descuento > 0)) {
     return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
   }
+  if (promocion && descuento >= precio) {
+    return jsonResp({ error: 'El precio con descuento debe ser menor al precio normal.' }, 400, request, env);
+  }
 
   const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
   const r2Base = env.R2_PUBLIC_URL || '';
   let fotos = (Array.isArray(body.fotos) ? body.fotos : [])
     .map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '')
     .filter(Boolean).slice(0, 3);
+  for (const fk of fotos) {
+    if (!claveR2PerteneceATienda(fk, tienda.slug)) {
+      return jsonResp({ error: 'Una de las fotos no pertenece a esta tienda.' }, 403, request, env);
+    }
+  }
   fotos = await renombrarFotosProducto(env, tienda.slug, cat1, codigo, fotos);
 
   const maxRow = await env.DB.prepare('SELECT COALESCE(MAX(orden), 0) AS m FROM products WHERE client_id = ?')
@@ -779,15 +908,18 @@ async function handleCreateProduct(user, request, env) {
     precio,
     promocion,
     Number.isFinite(descuento) ? descuento : null,
-    String(body.tallas || '').trim(),
-    String(body.colores || '').trim(),
-    String(body.descripcion || '').trim(),
+    String(body.tallas || '').trim().slice(0, 200),
+    String(body.colores || '').trim().slice(0, 200),
+    String(body.descripcion || '').trim().slice(0, 1500),
     JSON.stringify(fotos),
     body.activo === false ? 0 : 1,
     orden
   ).run();
 
-  await purgarCacheCatalogo(tienda.slug, request);
+  await Promise.all([
+    purgarCacheCatalogo(tienda.slug, request),
+    purgarCacheAlmacenamiento(tienda.slug, request)
+  ]);
   const creado = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
   return jsonResp({ ok: true, producto: mapProductAdmin(creado, r2Base) }, 201, request, env);
 }
@@ -799,6 +931,7 @@ async function handleUpdateProduct(user, prodId, request, env) {
     return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
   }
   const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(existente.client_id).first();
+  if (!tienda?.slug) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
   const body = await request.json().catch(() => ({}));
   const r2Base = env.R2_PUBLIC_URL || '';
 
@@ -806,14 +939,14 @@ async function handleUpdateProduct(user, prodId, request, env) {
   if (Object.keys(body).length === 1 && typeof body.activo === 'boolean') {
     await env.DB.prepare("UPDATE products SET activo = ?, updated_at = datetime('now') WHERE id = ?")
       .bind(body.activo ? 1 : 0, prodId).run();
-    if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+    await purgarCacheCatalogo(tienda.slug, request);
     return jsonResp({ ok: true, activo: body.activo }, 200, request, env);
   }
 
-  const nombre = String(body.nombre ?? existente.nombre).trim();
-  const codigo = String(body.codigo ?? existente.codigo).trim();
-  const cat1 = String(body.categoria_1 ?? existente.categoria_1).trim();
-  const cat2 = String(body.categoria_2 ?? existente.categoria_2).trim();
+  const nombre = String(body.nombre ?? existente.nombre).trim().slice(0, 140);
+  const codigo = String(body.codigo ?? existente.codigo).trim().slice(0, 60);
+  const cat1 = String(body.categoria_1 ?? existente.categoria_1).trim().slice(0, 60);
+  const cat2 = String(body.categoria_2 ?? existente.categoria_2).trim().slice(0, 60);
   const precio = body.precio !== '' && body.precio != null ? Number(body.precio) : NaN;
   if (!nombre) return jsonResp({ error: 'Escribí el nombre del producto.' }, 400, request, env);
   if (!codigo) return jsonResp({ error: 'Escribí el código del producto.' }, 400, request, env);
@@ -826,16 +959,25 @@ async function handleUpdateProduct(user, prodId, request, env) {
   if (promocion && !(descuento > 0)) {
     return jsonResp({ error: 'Indicá el precio con descuento.' }, 400, request, env);
   }
+  if (promocion && descuento >= precio) {
+    return jsonResp({ error: 'El precio con descuento debe ser menor al precio normal.' }, 400, request, env);
+  }
 
   const cats = cat2 && normalizar(cat2) !== normalizar(cat1) ? [cat1, cat2] : [cat1];
   let fotosNuevas = Array.isArray(body.fotos)
     ? body.fotos.map(f => typeof f === 'string' ? extraerClaveR2(f, r2Base) || f : f?.key || '').filter(Boolean).slice(0, 3)
     : parseJsonArray(existente.fotos);
 
+  for (const fk of fotosNuevas) {
+    if (!claveR2PerteneceATienda(fk, tienda.slug)) {
+      return jsonResp({ error: 'Una de las fotos no pertenece a esta tienda.' }, 403, request, env);
+    }
+  }
+
   // Enviar fotos quitadas/reemplazadas a trash_photos (se borran de R2 en 7 días)
   const fotosViejas = parseJsonArray(existente.fotos);
   for (const vieja of fotosViejas) {
-    if (vieja && !fotosNuevas.includes(vieja)) {
+    if (vieja && !fotosNuevas.includes(vieja) && claveR2PerteneceATienda(vieja, tienda.slug)) {
       const tid = 'tp_' + crypto.randomUUID().replace(/-/g, '').slice(0, 14);
       await env.DB.prepare(
         'INSERT INTO trash_photos (id, client_id, product_id, r2_key) VALUES (?, ?, ?, ?)'
@@ -843,9 +985,7 @@ async function handleUpdateProduct(user, prodId, request, env) {
     }
   }
 
-  if (tienda?.slug) {
-    fotosNuevas = await renombrarFotosProducto(env, tienda.slug, cat1, codigo, fotosNuevas);
-  }
+  fotosNuevas = await renombrarFotosProducto(env, tienda.slug, cat1, codigo, fotosNuevas);
 
   await env.DB.prepare(
     `UPDATE products SET
@@ -863,15 +1003,18 @@ async function handleUpdateProduct(user, prodId, request, env) {
     precio,
     promocion,
     Number.isFinite(descuento) ? descuento : null,
-    String(body.tallas ?? existente.tallas).trim(),
-    String(body.colores ?? existente.colores).trim(),
-    String(body.descripcion ?? existente.descripcion).trim(),
+    String(body.tallas ?? existente.tallas).trim().slice(0, 200),
+    String(body.colores ?? existente.colores).trim().slice(0, 200),
+    String(body.descripcion ?? existente.descripcion).trim().slice(0, 1500),
     JSON.stringify(fotosNuevas),
     body.activo === false ? 0 : 1,
     prodId
   ).run();
 
-  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  await Promise.all([
+    purgarCacheCatalogo(tienda.slug, request),
+    purgarCacheAlmacenamiento(tienda.slug, request)
+  ]);
   const actualizado = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(prodId).first();
   return jsonResp({ ok: true, producto: mapProductAdmin(actualizado, r2Base) }, 200, request, env);
 }
@@ -885,7 +1028,12 @@ async function handleSoftDeleteProduct(user, prodId, request, env) {
   const tienda = await env.DB.prepare('SELECT slug FROM clients WHERE id = ?').bind(existente.client_id).first();
   await env.DB.prepare("UPDATE products SET deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
     .bind(prodId).run();
-  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  if (tienda?.slug) {
+    await Promise.all([
+      purgarCacheCatalogo(tienda.slug, request),
+      purgarCacheAlmacenamiento(tienda.slug, request)
+    ]);
+  }
   return jsonResp({ ok: true }, 200, request, env);
 }
 
@@ -907,14 +1055,23 @@ async function handleRestoreProduct(user, prodId, request, env) {
   }
   await env.DB.prepare("UPDATE products SET deleted_at = NULL, updated_at = datetime('now') WHERE id = ?")
     .bind(prodId).run();
-  if (tienda?.slug) await purgarCacheCatalogo(tienda.slug, request);
+  if (tienda?.slug) {
+    await Promise.all([
+      purgarCacheCatalogo(tienda.slug, request),
+      purgarCacheAlmacenamiento(tienda.slug, request)
+    ]);
+  }
   return jsonResp({ ok: true }, 200, request, env);
 }
 
 async function handleUpload(user, request, env) {
   const form = await request.formData();
   const slugInput = limpiarSlug(form.get('slug'));
-  const kind = String(form.get('kind') || 'product');
+  const kind = String(form.get('kind') || 'product').trim().toLowerCase();
+  if (!ALLOWED_UPLOAD_KINDS.has(kind)) {
+    return jsonResp({ error: 'Tipo de imagen no permitido.' }, 400, request, env);
+  }
+
   const file = form.get('file');
   if (!file || typeof file.arrayBuffer !== 'function') {
     return jsonResp({ error: 'No se recibió ninguna imagen.' }, 400, request, env);
@@ -924,8 +1081,8 @@ async function handleUpload(user, request, env) {
   if (!tienda) return jsonResp({ error: 'Sin permiso para esta tienda.' }, 403, request, env);
 
   const mime = (file.type || 'image/jpeg').toLowerCase().split(';')[0].trim();
-  const ext = ALLOWED_MIME.get(mime);
-  if (!ext) return jsonResp({ error: 'Formato no permitido. Usá JPG o PNG.' }, 400, request, env);
+  const extMime = ALLOWED_MIME.get(mime);
+  if (!extMime) return jsonResp({ error: 'Formato no permitido. Usá JPG o PNG.' }, 400, request, env);
 
   if (['favicon', 'splash'].includes(kind) && user.role !== 'superadmin') {
     return jsonResp({ error: 'Solo el Super Admin puede cambiar el ícono o la pantalla de carga.' }, 403, request, env);
@@ -934,6 +1091,14 @@ async function handleUpload(user, request, env) {
   const buffer = await file.arrayBuffer();
   if (!buffer.byteLength || buffer.byteLength > MAX_UPLOAD_BYTES) {
     return jsonResp({ error: 'Imagen vacía o mayor a 8 MB.' }, 413, request, env);
+  }
+
+  const extReal = detectarImagenReal(buffer);
+  if (!extReal) {
+    return jsonResp({ error: 'El archivo no es una imagen JPG o PNG válida.' }, 400, request, env);
+  }
+  if (kind === 'product' && extReal !== 'jpg') {
+    return jsonResp({ error: 'Las fotos de productos deben estar en formato JPG.' }, 400, request, env);
   }
 
   if (kind === 'product') {
@@ -957,15 +1122,16 @@ async function handleUpload(user, request, env) {
 
   const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
   const prefijo = ['logo', 'favicon', 'splash'].includes(kind) ? `brand-${kind}-${Date.now()}` : `${Date.now()}-${rand}`;
-  const finalExt = kind === 'product' ? 'jpg' : ext;
+  const finalExt = kind === 'product' ? 'jpg' : extReal;
   const key = `${tienda.slug}/${prefijo}.${finalExt}`;
 
   await env.FOTOS.put(key, buffer, {
     httpMetadata: {
-      contentType: finalExt === 'jpg' ? 'image/jpeg' : mime,
+      contentType: finalExt === 'jpg' ? 'image/jpeg' : 'image/png',
       cacheControl: 'public, max-age=31536000, immutable'
     }
   });
+  await purgarCacheAlmacenamiento(tienda.slug, request);
 
   return jsonResp({
     ok: true,
@@ -985,11 +1151,26 @@ async function handleUpdateSettings(user, request, env) {
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '').trim())
     ? String(body.color_hex).trim() : tienda.color_hex;
   const whatsapp = body.whatsapp !== undefined ? normalizarWhatsApp(body.whatsapp) : tienda.whatsapp;
+  if (body.whatsapp !== undefined && String(body.whatsapp).trim() && !whatsapp) {
+    return jsonResp({ error: 'Ingresá un número de WhatsApp válido.' }, 400, request, env);
+  }
+  if (whatsapp && whatsapp !== normalizarWhatsApp(tienda.whatsapp)) {
+    const errUnic = await validarUnicidadTienda(env, { excludeClientId: tienda.id, publicWhatsapp: whatsapp });
+    if (errUnic) return jsonResp({ error: errUnic }, 409, request, env);
+  }
+
   const logoKey = body.logo_key !== undefined ? String(body.logo_key || '').trim() : tienda.logo_url;
   const logoCircular = body.logo_circular !== undefined ? (body.logo_circular ? 1 : 0) : (tienda.logo_circular !== 0 ? 1 : 0);
   const faviconKey = esSuper && body.favicon_key !== undefined ? String(body.favicon_key || '').trim() : tienda.favicon_url;
   const splashKey = esSuper && body.splash_key !== undefined ? String(body.splash_key || '').trim() : tienda.splash_url;
-  const cats = Array.isArray(body.categorias_sugeridas)
+
+  for (const [k, prev] of [[logoKey, tienda.logo_url], [faviconKey, tienda.favicon_url], [splashKey, tienda.splash_url]]) {
+    if (k && k !== prev && !claveR2PerteneceATienda(k, tienda.slug)) {
+      return jsonResp({ error: 'La imagen de marca no pertenece a esta tienda.' }, 403, request, env);
+    }
+  }
+
+  const cats = esSuper && Array.isArray(body.categorias_sugeridas)
     ? JSON.stringify(body.categorias_sugeridas.map(c => String(c || '').trim()).filter(Boolean))
     : tienda.categorias_sugeridas;
 
@@ -1000,7 +1181,7 @@ async function handleUpdateSettings(user, request, env) {
     hist.push({ key: logoKey, circular: Boolean(logoCircular) });
     while (hist.length > 3) {
       const viejo = hist.shift();
-      if (viejo?.key && viejo.key !== logoKey && viejo.key !== faviconKey && viejo.key !== splashKey && !/^https?:\/\//i.test(viejo.key)) {
+      if (viejo?.key && viejo.key !== logoKey && viejo.key !== faviconKey && viejo.key !== splashKey && claveR2PerteneceATienda(viejo.key, tienda.slug)) {
         try { await env.FOTOS.delete(viejo.key); } catch {}
       }
     }
@@ -1011,7 +1192,7 @@ async function handleUpdateSettings(user, request, env) {
   // Limpiar favicon o splash anterior en R2 si fue reemplazado por Super Admin
   const clavesEnUso = new Set([logoKey, faviconKey, splashKey, ...hist.map(h => h.key)].filter(Boolean));
   for (const viejaClave of [tienda.favicon_url, tienda.splash_url]) {
-    if (viejaClave && !clavesEnUso.has(viejaClave) && !/^https?:\/\//i.test(viejaClave)) {
+    if (viejaClave && !clavesEnUso.has(viejaClave) && claveR2PerteneceATienda(viejaClave, tienda.slug)) {
       try { await env.FOTOS.delete(viejaClave); } catch {}
     }
   }
@@ -1024,9 +1205,95 @@ async function handleUpdateSettings(user, request, env) {
      WHERE id = ?`
   ).bind(color, whatsapp, logoKey, logoCircular, JSON.stringify(hist), faviconKey, splashKey, cats, tienda.id).run();
 
-  await purgarCacheCatalogo(tienda.slug, request);
+  await Promise.all([
+    purgarCacheCatalogo(tienda.slug, request),
+    purgarCacheAlmacenamiento(tienda.slug, request)
+  ]);
   const actualizada = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(tienda.id).first();
   return jsonResp({ ok: true, cliente: mapClientAdmin(actualizada, r2Base) }, 200, request, env);
+}
+
+async function handleRenameCategory(user, request, env) {
+  const body = await request.json().catch(() => ({}));
+  const tienda = await resolverTiendaPermitida(user, body.slug || '', env);
+  if (!tienda) return jsonResp({ error: 'Sin permiso.' }, 403, request, env);
+
+  const from = String(body.from || '').trim();
+  const to = String(body.to || '').trim().slice(0, 60);
+  if (!from || !to) {
+    return jsonResp({ error: 'Escribí el nuevo nombre de la categoría.' }, 400, request, env);
+  }
+  const fromNorm = normalizar(from);
+  const toNorm = normalizar(to);
+  if (!fromNorm || !toNorm) {
+    return jsonResp({ error: 'Nombre de categoría inválido.' }, 400, request, env);
+  }
+
+  const sugeridas = parseJsonArray(tienda.categorias_sugeridas).map(c => String(c || '').trim()).filter(Boolean);
+  const existeEnSugeridas = sugeridas.some(c => normalizar(c) === fromNorm);
+  if (!existeEnSugeridas) {
+    return jsonResp({ error: 'Esa categoría no existe en tu tienda.' }, 404, request, env);
+  }
+
+  // Reemplazar en categorias_sugeridas y deduplicar si se renombra hacia una existente
+  const nuevasSugeridas = [];
+  const vistas = new Set();
+  for (const c of sugeridas) {
+    const val = normalizar(c) === fromNorm ? to : c;
+    const n = normalizar(val);
+    if (!vistas.has(n)) {
+      vistas.add(n);
+      nuevasSugeridas.push(val);
+    }
+  }
+
+  // Actualizar en cascada todos los productos de la tienda que tengan esa categoría
+  const { results: prods } = await env.DB.prepare(
+    'SELECT id, categoria_1, categoria_2, categorias FROM products WHERE client_id = ?'
+  ).bind(tienda.id).all();
+
+  const stmts = [
+    env.DB.prepare("UPDATE clients SET categorias_sugeridas = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(JSON.stringify(nuevasSugeridas), tienda.id)
+  ];
+
+  let actualizados = 0;
+  for (const p of (prods || [])) {
+    const origCats = categoriasProducto(p);
+    if (!origCats.some(c => normalizar(c) === fromNorm)) continue;
+
+    const nuevasCats = [];
+    const seen = new Set();
+    for (const c of origCats) {
+      const val = normalizar(c) === fromNorm ? to : c;
+      const n = normalizar(val);
+      if (n && !seen.has(n)) {
+        seen.add(n);
+        nuevasCats.push(val);
+      }
+    }
+    const c1 = nuevasCats[0] || '';
+    const c2 = nuevasCats[1] || '';
+    stmts.push(
+      env.DB.prepare(
+        "UPDATE products SET categoria_1 = ?, categoria_2 = ?, categorias = ?, updated_at = datetime('now') WHERE id = ?"
+      ).bind(c1, c2, JSON.stringify(nuevasCats), p.id)
+    );
+    actualizados++;
+  }
+
+  // Ejecutar por lotes seguros en D1
+  for (let i = 0; i < stmts.length; i += 80) {
+    await env.DB.batch(stmts.slice(i, i + 80));
+  }
+
+  await purgarCacheCatalogo(tienda.slug, request);
+  const actualizada = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(tienda.id).first();
+  return jsonResp({
+    ok: true,
+    actualizados,
+    cliente: mapClientAdmin(actualizada, env.R2_PUBLIC_URL || '')
+  }, 200, request, env);
 }
 
 async function handleRestoreLogo(user, request, env) {
@@ -1043,7 +1310,7 @@ async function handleRestoreLogo(user, request, env) {
   const descartado = hist.pop();
   const anterior = hist[hist.length - 1];
 
-  if (descartado?.key && descartado.key !== anterior.key && descartado.key !== tienda.favicon_url && descartado.key !== tienda.splash_url && !/^https?:\/\//i.test(descartado.key)) {
+  if (descartado?.key && descartado.key !== anterior.key && descartado.key !== tienda.favicon_url && descartado.key !== tienda.splash_url && claveR2PerteneceATienda(descartado.key, tienda.slug)) {
     try { await env.FOTOS.delete(descartado.key); } catch {}
   }
 
@@ -1051,7 +1318,10 @@ async function handleRestoreLogo(user, request, env) {
     `UPDATE clients SET logo_url = ?, logo_circular = ?, logo_history = ?, updated_at = datetime('now') WHERE id = ?`
   ).bind(anterior.key, anterior.circular ? 1 : 0, JSON.stringify(hist), tienda.id).run();
 
-  await purgarCacheCatalogo(tienda.slug, request);
+  await Promise.all([
+    purgarCacheCatalogo(tienda.slug, request),
+    purgarCacheAlmacenamiento(tienda.slug, request)
+  ]);
   const actualizada = await env.DB.prepare('SELECT * FROM clients WHERE id = ?').bind(tienda.id).first();
   return jsonResp({ ok: true, cliente: mapClientAdmin(actualizada, r2Base) }, 200, request, env);
 }
@@ -1174,8 +1444,8 @@ async function handleSuperLogoutAll(clientId, request, env) {
 
 async function handleSuperCreateClient(request, env) {
   const body = await request.json().catch(() => ({}));
-  const nombre = String(body.nombre || '').trim();
-  const slug = limpiarSlug(body.slug || nombre);
+  const nombre = String(body.nombre || '').trim().slice(0, 80);
+  const slug = limpiarSlug(body.slug || nombre).slice(0, 50);
   const wpp = normalizarWhatsApp(body.whatsapp);
   const password = String(body.password || '').trim();
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : '#77b6d4';
@@ -1187,26 +1457,30 @@ async function handleSuperCreateClient(request, env) {
     ? body.categorias_sugeridas.map(x => String(x || '').trim()).filter(Boolean)
     : ['General'];
 
-  if (!nombre || !slug) return jsonResp({ error: 'Nombre y enlace (slug) son obligatorios.' }, 400, request, env);
+  if (!nombre || slug.length < 2) return jsonResp({ error: 'Nombre y enlace (slug de al menos 2 letras) son obligatorios.' }, 400, request, env);
   if (!wpp) return jsonResp({ error: 'Ingresá un número de WhatsApp válido.' }, 400, request, env);
   if (password.length < 4) return jsonResp({ error: 'La contraseña debe tener al menos 4 caracteres.' }, 400, request, env);
+
+  const errUnic = await validarUnicidadTienda(env, { nombre, slug, loginWhatsapp: wpp, publicWhatsapp: wpp });
+  if (errUnic) return jsonResp({ error: errUnic }, 409, request, env);
 
   const clientId = 'client_' + slug + '_' + crypto.randomUUID().replace(/-/g, '').slice(0, 6);
   const userId = 'user_' + slug + '_' + crypto.randomUUID().replace(/-/g, '').slice(0, 6);
   const passEnc = await encryptPassword(password, env.AUTH_SECRET);
 
   try {
-    await env.DB.prepare(
-      `INSERT INTO clients (id, slug, nombre, activo, color_hex, whatsapp, categorias_sugeridas, limite_mb, limite_productos, limite_fotos, proteger_fotos)
-       VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(clientId, slug, nombre, color, wpp, JSON.stringify(cats), limiteMb, limiteProds, limiteFotos, protegerFotos).run();
-
-    await env.DB.prepare(
-      `INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo)
-       VALUES (?, ?, ?, 'client', ?, 1)`
-    ).bind(userId, wpp, passEnc, clientId).run();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO clients (id, slug, nombre, activo, color_hex, whatsapp, categorias_sugeridas, limite_mb, limite_productos, limite_fotos, proteger_fotos)
+         VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(clientId, slug, nombre, color, wpp, JSON.stringify(cats), limiteMb, limiteProds, limiteFotos, protegerFotos),
+      env.DB.prepare(
+        `INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo)
+         VALUES (?, ?, ?, 'client', ?, 1)`
+      ).bind(userId, wpp, passEnc, clientId)
+    ]);
   } catch (e) {
-    return jsonResp({ error: 'Ese enlace (slug) o número de WhatsApp ya está registrado.' }, 409, request, env);
+    return jsonResp({ error: 'Ese enlace (slug), nombre o número de WhatsApp ya está registrado.' }, 409, request, env);
   }
 
   return jsonResp({ ok: true, id: clientId, slug }, 201, request, env);
@@ -1217,7 +1491,9 @@ async function handleSuperUpdateClient(clientId, request, env) {
   if (!c) return jsonResp({ error: 'Tienda no encontrada.' }, 404, request, env);
   const body = await request.json().catch(() => ({}));
 
-  const nombre = String(body.nombre ?? c.nombre).trim();
+  const nombre = String(body.nombre ?? c.nombre).trim().slice(0, 80);
+  if (!nombre) return jsonResp({ error: 'El nombre de la tienda no puede quedar vacío.' }, 400, request, env);
+
   const activo = body.activo === undefined ? c.activo : (body.activo ? 1 : 0);
   const color = /^#[a-f\d]{3}(?:[a-f\d]{3})?$/i.test(String(body.color_hex || '')) ? body.color_hex : c.color_hex;
   const limiteMb = body.limite_mb === undefined ? Number(c.limite_mb ?? 2048) : Math.max(0, Math.round(Number(body.limite_mb) || 0));
@@ -1228,31 +1504,61 @@ async function handleSuperUpdateClient(clientId, request, env) {
     ? JSON.stringify(body.categorias_sugeridas.map(x => String(x || '').trim()).filter(Boolean))
     : c.categorias_sugeridas;
 
-  await env.DB.prepare(
-    `UPDATE clients SET
-      nombre = ?, activo = ?, color_hex = ?, categorias_sugeridas = ?,
-      limite_mb = ?, limite_productos = ?, limite_fotos = ?, proteger_fotos = ?,
-      updated_at = datetime('now')
-     WHERE id = ?`
-  ).bind(nombre, activo, color, cats, limiteMb, limiteProds, limiteFotos, protegerFotos, clientId).run();
+  const passStr = body.password !== undefined ? String(body.password).trim() : '';
+  if (passStr && passStr.length < 4) {
+    return jsonResp({ error: 'La contraseña debe tener al menos 4 caracteres.' }, 400, request, env);
+  }
 
-  if (body.login_whatsapp !== undefined || body.password) {
-    const existingUser = await env.DB.prepare(
-      "SELECT * FROM users WHERE client_id = ? AND role = 'client' LIMIT 1"
-    ).bind(clientId).first();
-    const newWpp = body.login_whatsapp ? normalizarWhatsApp(body.login_whatsapp) : (existingUser?.whatsapp || '');
-    const newPassEnc = body.password ? await encryptPassword(String(body.password), env.AUTH_SECRET) : existingUser?.password_enc;
+  const existingUser = await env.DB.prepare(
+    "SELECT * FROM users WHERE client_id = ? AND role = 'client' LIMIT 1"
+  ).bind(clientId).first();
 
+  let newWpp = existingUser?.whatsapp || '';
+  if (body.login_whatsapp !== undefined && String(body.login_whatsapp).trim()) {
+    newWpp = normalizarWhatsApp(body.login_whatsapp);
+    if (!newWpp) return jsonResp({ error: 'Ingresá un número de WhatsApp válido.' }, 400, request, env);
+  }
+
+  const errUnic = await validarUnicidadTienda(env, {
+    excludeClientId: clientId,
+    nombre,
+    loginWhatsapp: newWpp
+  });
+  if (errUnic) return jsonResp({ error: errUnic }, 409, request, env);
+
+  const stmts = [
+    env.DB.prepare(
+      `UPDATE clients SET
+        nombre = ?, activo = ?, color_hex = ?, categorias_sugeridas = ?,
+        limite_mb = ?, limite_productos = ?, limite_fotos = ?, proteger_fotos = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`
+    ).bind(nombre, activo, color, cats, limiteMb, limiteProds, limiteFotos, protegerFotos, clientId)
+  ];
+
+  if (body.login_whatsapp !== undefined || passStr) {
+    const newPassEnc = passStr ? await encryptPassword(passStr, env.AUTH_SECRET) : existingUser?.password_enc;
+    // Importante: users.activo se mantiene siempre en 1 para que tiendas pausadas sigan operando en la PWA
     if (existingUser && newWpp && newPassEnc) {
-      await env.DB.prepare(
-        "UPDATE users SET whatsapp = ?, password_enc = ?, activo = ?, updated_at = datetime('now') WHERE id = ?"
-      ).bind(newWpp, newPassEnc, activo, existingUser.id).run();
+      stmts.push(
+        env.DB.prepare(
+          "UPDATE users SET whatsapp = ?, password_enc = ?, activo = 1, updated_at = datetime('now') WHERE id = ?"
+        ).bind(newWpp, newPassEnc, existingUser.id)
+      );
     } else if (!existingUser && newWpp && newPassEnc) {
       const uid = 'user_' + crypto.randomUUID().replace(/-/g, '').slice(0, 10);
-      await env.DB.prepare(
-        "INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo) VALUES (?, ?, ?, 'client', ?, 1)"
-      ).bind(uid, newWpp, newPassEnc, clientId).run();
+      stmts.push(
+        env.DB.prepare(
+          "INSERT INTO users (id, whatsapp, password_enc, role, client_id, activo) VALUES (?, ?, ?, 'client', ?, 1)"
+        ).bind(uid, newWpp, newPassEnc, clientId)
+      );
     }
+  }
+
+  try {
+    await env.DB.batch(stmts);
+  } catch {
+    return jsonResp({ error: 'Ya existe otra cuenta con ese número de WhatsApp.' }, 409, request, env);
   }
 
   await purgarCacheCatalogo(c.slug, request);
@@ -1452,7 +1758,8 @@ export default {
       }
       if (path === '/api/catalog' && method === 'GET') {
         const slug = normalizar(url.searchParams.get('cliente') || '');
-        const nocache = url.searchParams.get('nocache') === '1';
+        const nocacheReq = url.searchParams.get('nocache') === '1';
+        const nocache = nocacheReq && Boolean(await autenticar(request, env));
         const isPing = url.searchParams.get('ping') === '1';
         if (!slug) return await handleListaClientes(request, env);
         return await handleCatalogoCliente(slug, nocache, isPing, request, env, ctx);
@@ -1471,6 +1778,7 @@ export default {
         if (path === '/api/admin/products' && method === 'POST') return await handleCreateProduct(user, request, env);
         if (path === '/api/admin/upload' && method === 'POST') return await handleUpload(user, request, env);
         if (path === '/api/admin/settings' && method === 'PATCH') return await handleUpdateSettings(user, request, env);
+        if (path === '/api/admin/categories/rename' && method === 'POST') return await handleRenameCategory(user, request, env);
         if (path === '/api/admin/logo/restore' && method === 'POST') return await handleRestoreLogo(user, request, env);
 
         const matchRestorePhoto = path.match(/^\/api\/admin\/trash-photos\/([^/]+)\/restore$/);

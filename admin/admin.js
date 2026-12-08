@@ -243,8 +243,9 @@
       const slugEnc = encodeURIComponent(state.cliente.slug);
       let respApi, respWeb;
       try {
+        const hdrs = state.token ? { Authorization: `Bearer ${state.token}` } : {};
         [respApi, respWeb] = await Promise.all([
-          fetch(`${API_BASE}/api/catalog?cliente=${slugEnc}&ping=1${extra}`, { signal: ctrl.signal }),
+          fetch(`${API_BASE}/api/catalog?cliente=${slugEnc}&ping=1${extra}`, { headers: hdrs, signal: ctrl.signal }),
           fetch(`/${slugEnc}`, { cache: 'no-store', signal: ctrl.signal })
         ]);
       } finally {
@@ -1008,6 +1009,49 @@
     setPrev('prevLogo', 'phLogo', c.logo_url);
     setPrev('prevFavicon', 'phFavicon', c.favicon_url);
     setPrev('prevSplash', 'phSplash', c.splash_url);
+
+    const contCats = $('listaCategoriasConfig');
+    if (contCats) {
+      contCats.replaceChildren();
+      const cats = Array.isArray(c.categorias_sugeridas) ? c.categorias_sugeridas : [];
+      if (!cats.length) {
+        contCats.innerHTML = '<p class="texto-suave" style="margin:0;font-size:13px">Aún no hay categorías configuradas.</p>';
+      } else {
+        for (const cat of cats) {
+          const row = document.createElement('div');
+          row.className = 'cat-config-row';
+          const lbl = document.createElement('span');
+          lbl.textContent = cat;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn-renombrar-cat';
+          btn.textContent = 'Renombrar';
+          btn.addEventListener('click', async () => {
+            const nuevo = prompt(`Nuevo nombre para "${cat}":`, cat);
+            if (nuevo === null) return;
+            const limpio = nuevo.trim();
+            if (!limpio || limpio === cat) return;
+            btn.disabled = true;
+            btn.textContent = 'Guardando…';
+            try {
+              const res = await api('/api/admin/categories/rename', {
+                method: 'POST',
+                body: JSON.stringify({ slug: state.cliente.slug, from: cat, to: limpio })
+              });
+              toast(`Categoría renombrada (${res.actualizados || 0} productos actualizados)`);
+              await cargarBootstrap();
+              cargarFormConfig();
+            } catch (err) {
+              toast(err.message);
+              btn.disabled = false;
+              btn.textContent = 'Renombrar';
+            }
+          });
+          row.append(lbl, btn);
+          contCats.append(row);
+        }
+      }
+    }
   }
 
   // --- Recorte circular de logo estilo Instagram ---
